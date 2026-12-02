@@ -2,12 +2,17 @@
 services:
   db:
     image: pgvector/pgvector:pg17
+    container_name: wald-db
+    # Come back after a reboot: a stopped database silently took Wald down for six weeks (2026-10 to 12).
+    restart: unless-stopped
     environment:
       POSTGRES_USER: wald
       POSTGRES_PASSWORD: wald
       POSTGRES_DB: wald
+    # Loopback only. Wald's API is the way in; the database (and its default password, which is in
+    # this public file) must not be reachable from the network.
     ports:
-      - "5432:5432"
+      - "127.0.0.1:5432:5432"
     volumes:
       - pgdata:/var/lib/postgresql/data
     healthcheck:
