@@ -6,6 +6,8 @@ was a way around both: send as any agent, read any inbox, read what grants withh
 
 from __future__ import annotations
 
+import uuid
+
 import pytest
 from fastapi.testclient import TestClient
 
@@ -129,6 +131,48 @@ def test_a_thread_belongs_to_its_participants(authn, hub):
     assert r.status_code == 404
 
 
+def test_a_sender_may_pick_the_id_of_a_new_thread(authn, hub):
+    """A caller that records a thread before sending (egirl's delegate) must not be refused."""
+    thread = str(uuid.uuid4())
+    r = authn.post(
+        "/agents/messages",
+        headers=hub["alice"],
+        json={"to_agent": "bob", "content": "hi", "thread_id": thread},
+    )
+    assert r.status_code == 201
+    assert r.json()["thread_id"] == thread
+    # The recipient can answer on it...
+    r = authn.post(
+        "/agents/messages",
+        headers=hub["bob"],
+        json={"to_agent": "alice", "content": "hello", "thread_id": thread, "role": "response"},
+    )
+    assert r.status_code == 201
+    assert len(authn.get(f"/agents/threads/{thread}", headers=hub["alice"]).json()) == 2
+    # ...but once it exists it is theirs: an outsider can neither post into nor read it.
+    r = authn.post(
+        "/agents/messages",
+        headers=hub["carol"],
+        json={"to_agent": "bob", "content": "me too", "thread_id": thread},
+    )
+    assert r.status_code == 404
+    assert "not found" in r.json()["detail"]
+    assert authn.get(f"/agents/threads/{thread}", headers=hub["carol"]).status_code == 404
+
+
+def test_a_thread_id_must_be_a_uuid(authn, hub):
+    r = authn.post(
+        "/agents/messages",
+        headers=hub["alice"],
+        json={"to_agent": "bob", "content": "hi", "thread_id": "not-a-uuid"},
+    )
+    assert r.status_code == 422
+
+
+def test_a_nonexistent_thread_cannot_be_read(authn, hub):
+    assert authn.get(f"/agents/threads/{uuid.uuid4()}", headers=hub["alice"]).status_code == 404
+
+
 def test_an_agent_cannot_register_over_another(authn, hub):
     r = authn.post(
         "/agents",
@@ -209,11 +253,11 @@ def test_the_web_ui_opens_when_the_operator_says_so(session, hub):
 
 
 # --- MCP threads ------------------------------------------------------------
-def test_mcp_threads_belong_to_their_participants(session, hub, monkeypatch):
-    """The MCP tools had the same gap: any verified agent could read or post into any thread."""
+@pytest.fixture
+def mcp_as(session, hub, monkeypatch):
+    """The MCP server bound to the test transaction, plus a way to call it as an agent."""
     from unittest.mock import patch
 
-    from mcp.server.fastmcp.exceptions import ToolError
     from sqlalchemy.orm import Session
 
     from wald.mcp import auth as mcp_auth
@@ -225,15 +269,24 @@ def test_mcp_threads_belong_to_their_participants(session, hub, monkeypatch):
         "SessionLocal",
         lambda: Session(bind=session.connection(), join_transaction_mode="create_savepoint"),
     )
-    alice, bob = a2a.resolve_agent(session, "alice"), a2a.resolve_agent(session, "bob")
-    thread = str(a2a.send_message(session, from_agent=alice, to_agent=bob, content="hi").thread_id)
-    session.flush()
 
     def as_agent(slug):
         # caller_or reads the identity through wald.mcp.auth, the thread checks through
         # the server module's import of the same function.
         monkeypatch.setattr(mcp_auth, "authenticated_slug", lambda: slug)
         return patch.object(server, "authenticated_slug", return_value=slug)
+
+    return server, as_agent
+
+
+def test_mcp_threads_belong_to_their_participants(session, mcp_as):
+    """The MCP tools had the same gap: any verified agent could read or post into any thread."""
+    from mcp.server.fastmcp.exceptions import ToolError
+
+    server, as_agent = mcp_as
+    alice, bob = a2a.resolve_agent(session, "alice"), a2a.resolve_agent(session, "bob")
+    thread = str(a2a.send_message(session, from_agent=alice, to_agent=bob, content="hi").thread_id)
+    session.flush()
 
     with as_agent("bob"):
         assert len(server.get_conversation(thread)) == 1
@@ -242,3 +295,41 @@ def test_mcp_threads_belong_to_their_participants(session, hub, monkeypatch):
             server.get_conversation(thread)
         with pytest.raises(ToolError, match="no thread"):
             server.send_agent_message(to_agent="bob", content="me too", thread_id=thread)
+
+
+def test_mcp_sender_may_pick_the_id_of_a_new_thread(mcp_as):
+    """egirl's delegate records a fresh UUID, then sends on it; that starts a thread."""
+    from mcp.server.fastmcp.exceptions import ToolError
+
+    server, as_agent = mcp_as
+    thread = str(uuid.uuid4())
+    with as_agent("alice"):
+        sent = server.send_agent_message(to_agent="bob", content="hi", thread_id=thread)
+        assert sent["thread_id"] == thread
+    with as_agent("bob"):
+        reply = server.send_agent_message(
+            to_agent="alice", content="hello", thread_id=thread, role="response"
+        )
+        assert reply["thread_id"] == thread
+        assert len(server.get_conversation(thread)) == 2
+    with as_agent("carol"):
+        with pytest.raises(ToolError, match=f"no thread '{thread}' involving 'carol'"):
+            server.send_agent_message(to_agent="bob", content="me too", thread_id=thread)
+        with pytest.raises(ToolError, match="no thread"):
+            server.get_conversation(thread)
+
+
+def test_mcp_thread_id_must_be_a_uuid(mcp_as):
+    from mcp.server.fastmcp.exceptions import ToolError
+
+    server, as_agent = mcp_as
+    with as_agent("alice"), pytest.raises(ToolError, match="invalid thread_id"):
+        server.send_agent_message(to_agent="bob", content="hi", thread_id="not-a-uuid")
+
+
+def test_mcp_a_nonexistent_thread_cannot_be_read(mcp_as):
+    from mcp.server.fastmcp.exceptions import ToolError
+
+    server, as_agent = mcp_as
+    with as_agent("alice"), pytest.raises(ToolError, match="no thread"):
+        server.get_conversation(str(uuid.uuid4()))

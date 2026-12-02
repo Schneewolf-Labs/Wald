@@ -78,6 +78,25 @@ def in_thread(session: Session, thread_id: uuid.UUID, agent: Agent) -> bool:
     return session.scalar(stmt.limit(1)) is not None
 
 
+def thread_exists(session: Session, thread_id: uuid.UUID) -> bool:
+    """Whether any message has been sent in a thread yet."""
+    stmt = select(AgentMessage.id).where(AgentMessage.thread_id == thread_id)
+    return session.scalar(stmt.limit(1)) is not None
+
+
+def may_send_on_thread(session: Session, thread_id: uuid.UUID, agent: Agent) -> bool:
+    """Whether an agent may send a message under a given thread id.
+
+    Continuing a thread is for its participants; anyone else starts their own. Starting one
+    includes picking its id: a caller may name a thread that has no messages yet, so it can
+    record the id before sending and never receive a reply to a thread it has no record of.
+    Two senders racing to claim the same fresh UUID is not a practical concern.
+
+    This governs sending only. Reading a thread that does not exist stays an error.
+    """
+    return in_thread(session, thread_id, agent) or not thread_exists(session, thread_id)
+
+
 def mark_delivered(messages: list[AgentMessage]) -> None:
     """Record that queued messages have been handed to their recipient.
 

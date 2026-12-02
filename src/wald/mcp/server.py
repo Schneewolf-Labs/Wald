@@ -356,7 +356,9 @@ def send_agent_message(
     then ignored, because honouring it would reinstate exactly the spoof the token prevents.
     Without authentication it is required, and it is a claim rather than a proof.
 
-    Pass `thread_id` to continue an existing exchange; omit it to start a new one.
+    Pass `thread_id` to continue an existing exchange; omit it to start a new one, or pass a
+    fresh UUID of your own choosing to start a new thread with that id (useful when the caller
+    must record the thread before sending).
     """
     with SessionLocal() as session:
         sender = _require_agent(session, _caller(from_agent), "sender")
@@ -365,7 +367,7 @@ def send_agent_message(
         if (
             thread is not None
             and authenticated_slug()
-            and not a2a.in_thread(session, thread, sender)
+            and not a2a.may_send_on_thread(session, thread, sender)
         ):
             # Continuing a thread is for its participants; anyone else starts their own.
             raise ToolError(f"no thread '{thread_id}' involving '{sender.slug}'")

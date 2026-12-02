@@ -87,9 +87,10 @@ def send_message(
     if (
         caller.agent is not None
         and body.thread_id is not None
-        and not a2a.in_thread(session, body.thread_id, caller.agent)
+        and not a2a.may_send_on_thread(session, body.thread_id, caller.agent)
     ):
-        # Continuing a thread is for its participants; anyone else starts their own.
+        # Continuing a thread is for its participants; anyone else starts their own (which
+        # may be under an id of their choosing, so long as no thread has it yet).
         raise HTTPException(status_code=404, detail=f"thread '{body.thread_id}' not found")
     msg = a2a.send_message(
         session,
