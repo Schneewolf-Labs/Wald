@@ -126,7 +126,11 @@ history stays a record of actual edits — the same discipline as the seed loade
 `register_agent` is how a fleet discovers itself instead of every instance carrying a
 hand-maintained list of every other instance — the N² configuration problem. An agent announces
 its slug, capabilities and endpoint; peers resolve each other through `find_agents`. Re-registering
-after a restart updates the same row.
+after a restart updates the same row, and only the fields the agent actually passes: an agent that
+re-announces just its endpoint keeps the description, capabilities, owner and protocol an operator
+curated in its TOML file. Registration never changes `status` — a new agent starts `active`, and one
+an operator set `offline` or `retired` stays that way (the result says so with `active: false` and
+a `note`) until the operator reactivates it.
 
 A2A messaging is a mailbox. `read_inbox` marks queued messages **delivered**, not read; they stay
 in the unread set until `ack_messages`. An agent that reads its inbox and then crashes therefore

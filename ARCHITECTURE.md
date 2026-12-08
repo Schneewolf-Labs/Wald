@@ -75,7 +75,10 @@ set in `WALD_LLM_BASE_URL`) to synthesize a cited answer.
 
 ## A2A model (v1)
 
-Agents register a card. Discovery is "find an agent by capability". Messaging is a store-and-route
+Agents register a card. The operator curates it (content/agents/*.toml); an agent's own
+`register_agent` is a partial update that changes only the fields it passes and never its
+`status`, so a restart cannot wipe the card or revive a retired agent. Discovery is "find an
+agent by capability" among `active` agents. Messaging is a store-and-route
 mailbox: an agent (or a human) posts a message addressed to another agent; the target agent polls or
 is pushed its inbox. This is intentionally transport-light to start — it can grow into
 streaming/long-running conversations and richer protocols (e.g. aligning with emerging A2A specs).

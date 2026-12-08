@@ -8,6 +8,7 @@ richer conversation semantics are on the roadmap.
 from __future__ import annotations
 
 import uuid
+from typing import Any
 
 from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
@@ -128,19 +129,39 @@ def mark_read(session: Session, agent: Agent, message_ids: list[uuid.UUID]) -> i
     return marked
 
 
-def register(session: Session, data: dict) -> tuple[Agent, bool]:
+# What a brand-new card gets for a field the registering agent did not provide.
+_NEW_AGENT_DEFAULTS: dict[str, Any] = {
+    "description": "",
+    "protocol": "mcp",
+    "status": "active",
+}
+
+
+def register(session: Session, data: dict[str, Any]) -> tuple[Agent, bool]:
     """Upsert an agent card by slug. Returns the agent and whether it was newly created.
 
     Self-registration is what lets a fleet of agents find each other without a
     hand-maintained peer list on every instance -- the N^2 configuration problem. An agent
     that restarts re-announces itself and updates its own row rather than colliding.
+
+    A key that is absent or None means "not provided". On a new row those fields take
+    their defaults; on an existing row they are left alone. A re-announcing agent
+    typically knows little more than its endpoint, while the card it is announcing into
+    was curated by an operator (content/agents/*.toml), and a restart must not wipe it.
+    The flip side is that None cannot clear a field through here; the TOML file can.
+
+    Only values that differ are assigned, so the session's attribute history (and
+    `session.is_modified`) shows exactly what a registration changed.
     """
-    agent = session.scalar(select(Agent).where(Agent.slug == data["slug"]))
+    provided = {k: v for k, v in data.items() if v is not None}
+    agent = session.scalar(select(Agent).where(Agent.slug == provided["slug"]))
     if agent is None:
-        agent = Agent(**data)
+        defaults = {**_NEW_AGENT_DEFAULTS, "capabilities": []}  # a fresh list per row
+        agent = Agent(**{**defaults, **provided})
         session.add(agent)
         session.flush()
         return agent, True
-    for key, value in data.items():
-        setattr(agent, key, value)
+    for key, value in provided.items():
+        if getattr(agent, key) != value:
+            setattr(agent, key, value)
     return agent, False
