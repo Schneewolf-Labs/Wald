@@ -24,6 +24,7 @@ from typing import Any
 
 from mcp.server.fastmcp import FastMCP
 from mcp.server.fastmcp.exceptions import ToolError
+from sqlalchemy import inspect as sa_inspect
 from sqlalchemy import select
 
 from wald.config import get_settings
@@ -126,8 +127,14 @@ def _agent_summary(agent: Agent) -> dict[str, Any]:
         "capabilities": list(agent.capabilities),
         "protocol": agent.protocol,
         "endpoint_url": agent.endpoint_url,
+        "owner": agent.owner,
         "status": agent.status,
     }
+
+
+# The card fields an agent's search chunk is built from (ingest.index_agent). A registration
+# that changes none of them, e.g. a restart reporting the same card, skips re-embedding.
+_INDEXED_AGENT_FIELDS = frozenset({"name", "description", "capabilities"})
 
 
 def _message_summary(msg: Any) -> dict[str, Any]:
@@ -303,16 +310,28 @@ def list_agents(include_inactive: bool = False) -> list[dict[str, Any]]:
 def register_agent(
     slug: str,
     name: str,
-    description: str = "",
+    description: str | None = None,
     capabilities: list[str] | None = None,
     endpoint_url: str | None = None,
-    protocol: str = "mcp",
+    protocol: str | None = None,
     owner: str | None = None,
 ) -> dict[str, Any]:
     """Announce this agent to the registry, or update its existing entry.
 
     Lets a fleet discover itself instead of every instance carrying a hand-maintained list
     of every other instance. Re-registering after a restart updates the same row.
+
+    Only the fields you pass change. Omitted (or null) fields keep their current value on
+    an existing entry -- usually one an operator curated -- and take defaults on a new one
+    (description "", capabilities [], protocol "mcp"). Pass `capabilities=[]` to clear
+    them; the other fields cannot be cleared from here. `updated` in the result lists the
+    fields that actually changed.
+
+    Registration never changes `status`. A new entry starts `active`; an existing one keeps
+    whatever status it has. If an operator has set this agent `offline` or `retired`, it
+    stays that way -- it is hidden from `find_agents` and the default `list_agents` -- and
+    the result carries `active: false` plus a `note` saying so; only an operator can
+    reactivate it.
 
     With authentication on, an agent may only register itself. Peers resolve each other's
     `endpoint_url` from this row and send their own credentials there, so letting any token
@@ -323,22 +342,35 @@ def register_agent(
     if verified and verified != slug:
         raise ToolError(f"authenticated as '{verified}'; an agent may only register itself")
     with SessionLocal() as session:
-        agent, created = a2a.register(
-            session,
-            {
-                "slug": slug,
-                "name": name,
-                "description": description,
-                "capabilities": capabilities or [],
-                "endpoint_url": endpoint_url,
-                "protocol": protocol,
-                "owner": owner,
-                "status": "active",
-            },
+        provided = {
+            "name": name,
+            "description": description,
+            "capabilities": capabilities,
+            "endpoint_url": endpoint_url,
+            "protocol": protocol,
+            "owner": owner,
+        }
+        agent, created = a2a.register(session, {"slug": slug, **provided})
+        state = sa_inspect(agent)
+        updated = sorted(
+            k for k, v in provided.items() if v is not None and state.attrs[k].history.has_changes()
         )
-        summary = _agent_summary(agent)
-        background.finish_write(session, "agent", agent)
-        return {"registered": summary, "created": created}
+        result: dict[str, Any] = {
+            "registered": _agent_summary(agent),
+            "created": created,
+            "updated": [] if created else updated,
+            "active": agent.status == "active",
+        }
+        if agent.status != "active":
+            result["note"] = (
+                f"agent '{slug}' is '{agent.status}'; registration does not reactivate it, so "
+                "peers will not discover it until an operator sets it active"
+            )
+        if created or _INDEXED_AGENT_FIELDS.intersection(updated):
+            background.finish_write(session, "agent", agent)
+        elif updated:
+            session.commit()  # nothing search sees changed, so no re-embedding
+        return result
 
 
 # --- A2A messaging --------------------------------------------------------
