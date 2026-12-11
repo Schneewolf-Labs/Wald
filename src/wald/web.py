@@ -20,6 +20,7 @@ their own -- an open UI would otherwise show everything the token checks withhol
 from __future__ import annotations
 
 import re
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -32,8 +33,8 @@ from sqlalchemy.orm import Session
 
 from wald.config import Settings, get_settings
 from wald.db import get_session
-from wald.models import Agent, Resource, WikiPage
-from wald.services import a2a
+from wald.models import Agent, Decision, Resource, WikiPage, WorkItem
+from wald.services import a2a, ops
 from wald.services import search as search_svc
 
 
@@ -113,7 +114,24 @@ def plain_text(text: str) -> str:
     return out.strip()
 
 
+def relative_time(dt: datetime | None) -> str:
+    """Compact human age for live timestamps (e.g. '2m ago', '3h ago', 'never')."""
+    if dt is None:
+        return "never"
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=UTC)
+    seconds = int((datetime.now(UTC) - dt).total_seconds())
+    if seconds < 60:
+        return "just now"
+    if seconds < 3600:
+        return f"{seconds // 60}m ago"
+    if seconds < 86400:
+        return f"{seconds // 3600}h ago"
+    return f"{seconds // 86400}d ago"
+
+
 templates.env.filters["plain"] = plain_text
+templates.env.filters["reltime"] = relative_time
 
 
 def _counts(session: Session) -> dict[str, int]:
@@ -121,6 +139,11 @@ def _counts(session: Session) -> dict[str, int]:
         "wiki": session.scalar(select(func.count()).select_from(WikiPage)) or 0,
         "resources": session.scalar(select(func.count()).select_from(Resource)) or 0,
         "agents": session.scalar(select(func.count()).select_from(Agent)) or 0,
+        "work": session.scalar(
+            select(func.count()).select_from(WorkItem).where(WorkItem.status != "done")
+        )
+        or 0,
+        "decisions": session.scalar(select(func.count()).select_from(Decision)) or 0,
     }
 
 
@@ -166,9 +189,36 @@ def search(request: Request, q: str = "", session: Session = Depends(get_session
             continue
         for row in session.execute(select(model.id, model.slug).where(model.id.in_(ids))):
             links[str(row.id)] = f"{prefix}{row.slug}"
+    for hit in hits:
+        if hit.source_type == "decision":
+            links[str(hit.source_id)] = f"/ui/ops#decision-{hit.source_id}"
 
     return templates.TemplateResponse(
         request, "search.html", {"q": q, "hits": hits, "links": links}
+    )
+
+
+@router.get("/ui/ops", response_class=HTMLResponse)
+def ops_page(
+    request: Request,
+    include_done: bool = False,
+    session: Session = Depends(get_session),
+):
+    agents = list(session.scalars(select(Agent).order_by(Agent.name)))
+    active_agents = [a for a in agents if a.status == "active"]
+    inactive_agents = [a for a in agents if a.status != "active"]
+    work_items = ops.list_work_items(session, include_done=include_done, limit=100)
+    decisions = ops.list_decisions(session, limit=50)
+    return templates.TemplateResponse(
+        request,
+        "ops.html",
+        {
+            "active_agents": active_agents,
+            "inactive_agents": inactive_agents,
+            "work_items": work_items,
+            "decisions": decisions,
+            "include_done": include_done,
+        },
     )
 
 

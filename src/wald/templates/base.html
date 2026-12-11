@@ -80,6 +80,9 @@ header.top {
   color: var(--ink); text-decoration: none; white-space: nowrap;
 }
 .brand span { color: var(--accent); }
+nav.nav { display: flex; gap: 14px; align-items: center; font-size: 14px; }
+nav.nav a { color: var(--muted); text-decoration: none; white-space: nowrap; }
+nav.nav a:hover { color: var(--accent); }
 .bar form { flex: 1 1 320px; display: flex; gap: 8px; }
 .bar input[type=search] {
   flex: 1; min-width: 0;
@@ -131,6 +134,13 @@ h2 { font-size: 15px; text-transform: uppercase; letter-spacing: 0.07em; color: 
   background: var(--accent-soft); color: var(--accent); white-space: nowrap;
 }
 .tag.plain { background: var(--surface); color: var(--muted); }
+.tag.warn { background: var(--surface); color: var(--warn); border: 1px solid var(--warn); }
+
+.ops-table { border-collapse: collapse; width: 100%; font-size: 14px; }
+.ops-table th, .ops-table td { text-align: left; padding: 9px 12px; border-bottom: 1px solid var(--border); vertical-align: top; }
+.ops-table th { font: 600 11.5px/1.4 var(--mono); text-transform: uppercase; letter-spacing: 0.06em; color: var(--faint); }
+.ops-table code { font: 12.5px/1.5 var(--mono); }
+.ops-table td.mono { font: 12.5px/1.6 var(--mono); color: var(--muted); white-space: nowrap; }
 
 .stats { display: flex; gap: 28px; flex-wrap: wrap; margin: 0 0 8px; padding: 0; list-style: none; }
 .stats b { display: block; font-size: 26px; font-weight: 640; font-variant-numeric: tabular-nums; }
@@ -190,6 +200,9 @@ footer a { color: var(--faint); }
 <header class="top">
   <div class="bar">
     <a class="brand" href="/">Wald<span>.</span></a>
+    <nav class="nav" aria-label="Primary">
+      <a href="/ui/ops">Ops</a>
+    </nav>
     <form action="/ui/search" method="get" role="search">
       <input type="search" name="q" value="{{ q|default('', true) }}"
              placeholder="Search the wiki, resources and agents…" aria-label="Search Wald">

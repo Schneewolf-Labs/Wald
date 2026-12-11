@@ -170,4 +170,85 @@ def test_the_ui_is_absent_from_the_openapi_schema(client):
     # It is HTML for people; listing it as API surface would be noise for agents.
     paths = client.get("/openapi.json").json()["paths"]
     assert "/ui/search" not in paths
+    assert "/ui/ops" not in paths
     assert "/wiki" in paths
+
+
+def test_ops_page_renders_presence_work_and_decisions(client, session):
+    from datetime import UTC, datetime
+
+    from wald.services import ingest, ops
+
+    session.add(
+        Agent(
+            slug="emma",
+            name="Emma",
+            status="active",
+            endpoint_url="http://silberfang:3002",
+            last_seen_at=datetime.now(UTC),
+            agent_card={
+                "host": "silberfang",
+                "runtime": {
+                    "operator": "local",
+                    "model": "qwen4-enpitsu-graft",
+                    "mailbox_enabled": True,
+                    "host": "silberfang",
+                },
+            },
+        )
+    )
+    session.add(Agent(slug="zero", name="Zero", status="offline"))
+    ops.upsert_work_item(
+        session,
+        slug="ops-ui",
+        owner="lyra",
+        title="Build Wald ops UI",
+        project="Wald",
+        status="blocked",
+        blocked_on="review",
+        url="https://github.com/Schneewolf-Labs/Wald/pull/19",
+    )
+    ops.upsert_work_item(
+        session,
+        slug="finished-task",
+        owner="emma",
+        title="Already shipped",
+        status="done",
+    )
+    dec = ops.log_decision(
+        session,
+        title="Use structured decision log",
+        decision="Keep lab calls append-only with <script>alert(1)</script> escaped.",
+        decided_by="nina",
+        recorded_by="lyra",
+        tags=["wald"],
+        context_url="javascript:alert(1)",
+    )
+    ingest.index_decision(session, dec)
+    session.flush()
+
+    body = client.get("/ui/ops").text
+    assert "qwen4-enpitsu-graft" in body
+    assert "just now" in body
+    assert "Build Wald ops UI" in body
+    assert "Blocked on: review" in body
+    assert "Already shipped" not in body  # done hidden by default
+    assert "Use structured decision log" in body
+    assert "<script>" not in body
+    assert "&lt;script&gt;" in body
+    assert "javascript:alert(1)" not in body  # non-http context_url not linked
+
+    # include_done reveals completed items
+    body_all = client.get("/ui/ops?include_done=true").text
+    assert "Already shipped" in body_all
+
+    # Decision hits in /ui/search link directly to the anchor on /ui/ops
+    search_body = client.get("/ui/search?q=structured decision log").text
+    assert f'/ui/ops#decision-{dec.id}"' in search_body
+
+
+def test_ops_page_handles_empty_hub(client):
+    r = client.get("/ui/ops")
+    assert r.status_code == 200
+    assert "No active work items" in r.text
+    assert "No decisions recorded yet" in r.text
