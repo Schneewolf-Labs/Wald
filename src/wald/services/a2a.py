@@ -8,12 +8,18 @@ richer conversation semantics are on the roadmap.
 from __future__ import annotations
 
 import uuid
+from datetime import UTC, datetime
 from typing import Any
 
 from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
 from wald.models import Agent, AgentMessage
+
+
+def touch_last_seen(agent: Agent) -> None:
+    """Record live presence for an agent that just checked in."""
+    agent.last_seen_at = datetime.now(UTC)
 
 
 def resolve_agent(session: Session, ref: str) -> Agent | None:
@@ -48,6 +54,7 @@ def send_message(
         content=content,
         status="queued",
     )
+    touch_last_seen(from_agent)
     session.add(msg)
     session.flush()
     return msg
@@ -117,6 +124,7 @@ def mark_read(session: Session, agent: Agent, message_ids: list[uuid.UUID]) -> i
     Scoped to the agent's own inbox. Without the `to_agent_id` predicate any caller could
     acknowledge another agent's mail and make it vanish from a queue it never read.
     """
+    touch_last_seen(agent)
     stmt = select(AgentMessage).where(
         AgentMessage.to_agent_id == agent.id,
         AgentMessage.id.in_(message_ids),
@@ -150,18 +158,28 @@ def register(session: Session, data: dict[str, Any]) -> tuple[Agent, bool]:
     was curated by an operator (content/agents/*.toml), and a restart must not wipe it.
     The flip side is that None cannot clear a field through here; the TOML file can.
 
+    `agent_card` merges shallowly into the existing dict rather than replacing it, so
+    live runtime metadata reported by an agent (operator, model, mailbox status) coexists
+    with operator-curated keys (host, context window, endpoints).
+
     Only values that differ are assigned, so the session's attribute history (and
     `session.is_modified`) shows exactly what a registration changed.
     """
     provided = {k: v for k, v in data.items() if v is not None}
     agent = session.scalar(select(Agent).where(Agent.slug == provided["slug"]))
     if agent is None:
-        defaults = {**_NEW_AGENT_DEFAULTS, "capabilities": []}  # a fresh list per row
+        defaults = {**_NEW_AGENT_DEFAULTS, "capabilities": [], "agent_card": {}}
         agent = Agent(**{**defaults, **provided})
+        touch_last_seen(agent)
         session.add(agent)
         session.flush()
         return agent, True
     for key, value in provided.items():
-        if getattr(agent, key) != value:
+        if key == "agent_card":
+            merged = {**(agent.agent_card or {}), **value}
+            if merged != (agent.agent_card or {}):
+                agent.agent_card = merged
+        elif getattr(agent, key) != value:
             setattr(agent, key, value)
+    touch_last_seen(agent)
     return agent, False

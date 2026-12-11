@@ -31,6 +31,9 @@ os.environ.setdefault("WALD_BACKGROUND_INDEXING", "false")
 for _var in ("WALD_EMBED_BASE_URL", "WALD_LLM_BASE_URL", "VOYAGE_API_KEY", "ANTHROPIC_API_KEY"):
     os.environ[_var] = ""
 os.environ["WALD_EMBED_DIM"] = "1024"
+os.environ["WALD_REQUIRE_AUTH"] = "false"
+os.environ["WALD_ENFORCE_AUTHZ"] = "false"
+os.environ["WALD_WEB_UI_OPEN"] = "false"
 
 
 @pytest.fixture(scope="session")

@@ -5,7 +5,7 @@ from __future__ import annotations
 from fastapi import FastAPI
 
 from wald import web
-from wald.api import agents, resources, search, wiki
+from wald.api import agents, ops, resources, search, wiki
 from wald.config import get_settings
 
 
@@ -29,6 +29,7 @@ def create_app() -> FastAPI:
     app.include_router(wiki.router)
     app.include_router(resources.router)
     app.include_router(agents.router)
+    app.include_router(ops.router)
     app.include_router(search.router)
     # Last, so the JSON API keeps ownership of the paths it already defines; the web UI
     # lives at / and under /ui and cannot shadow them.

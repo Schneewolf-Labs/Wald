@@ -60,6 +60,11 @@ def init_schema(target: Engine) -> None:
         conn.execute(
             text("ALTER TABLE agent ADD COLUMN IF NOT EXISTS grants VARCHAR[] DEFAULT '{}'")
         )
+        # Live presence: touched whenever an agent registers, polls its inbox, or sends mail,
+        # so peers can tell who is actually up without probing every endpoint.
+        conn.execute(
+            text("ALTER TABLE agent ADD COLUMN IF NOT EXISTS last_seen_at TIMESTAMPTZ")
+        )
     check_embedding_dim(target)
 
 

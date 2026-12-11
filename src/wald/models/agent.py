@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import uuid
+from datetime import datetime
 from typing import Any
 
-from sqlalchemy import ForeignKey, String, Text
+from sqlalchemy import DateTime, ForeignKey, String, Text
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -31,6 +32,12 @@ class Agent(UUIDPrimaryKey, Timestamps, Base):
     status: Mapped[str] = mapped_column(String(32), default="active", index=True)
     # Full descriptor (capabilities schema, contact, tags, etc.).
     agent_card: Mapped[dict[str, Any]] = mapped_column(JSONB, default=dict)
+
+    # Last time this agent actively checked in (registration, inbox poll, or mail sent).
+    # Distinct from updated_at so operator card edits do not look like a live heartbeat.
+    last_seen_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True, index=True
+    )
 
     # SHA-256 of the agent's bearer token, never the token itself. The hub holds the means to
     # *check* an identity, not to present one, so a database dump leaks who exists rather than

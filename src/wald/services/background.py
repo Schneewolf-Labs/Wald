@@ -37,7 +37,7 @@ from typing import Any
 from sqlalchemy.orm import Session
 
 from wald.config import get_settings
-from wald.models import Agent, Resource, WikiPage
+from wald.models import Agent, Decision, Resource, WikiPage
 from wald.services import ingest
 
 _log = logging.getLogger(__name__)
@@ -46,6 +46,7 @@ _INDEXERS: dict[str, tuple[type, Any]] = {
     "wiki": (WikiPage, ingest.index_wiki_page),
     "resource": (Resource, ingest.index_resource),
     "agent": (Agent, ingest.index_agent),
+    "decision": (Decision, ingest.index_decision),
 }
 
 _executor: ThreadPoolExecutor | None = None

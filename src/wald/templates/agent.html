@@ -24,11 +24,12 @@
   </p>
 {% endif %}
 
-{% if agent.endpoint_url or agent.owner %}
+{% if agent.endpoint_url or agent.owner or agent.last_seen_at %}
   <h2>Endpoint</h2>
   <dl class="kv">
     {% if agent.endpoint_url %}<dt>url</dt><dd><code>{{ agent.endpoint_url }}</code></dd>{% endif %}
     {% if agent.owner %}<dt>owner</dt><dd>{{ agent.owner }}</dd>{% endif %}
+    {% if agent.last_seen_at %}<dt>last seen</dt><dd><code>{{ agent.last_seen_at.strftime('%Y-%m-%d %H:%M UTC') }}</code></dd>{% endif %}
   </dl>
 {% endif %}
 
