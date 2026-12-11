@@ -242,6 +242,21 @@ def _seed_simple(
                 report.created.append(f"{label}/{slug}")
                 continue
 
+            # Preserve live `agent_card.runtime` published by the running agent when seeding
+            # curated TOML fields, so re-seeding stays idempotent and never wipes live model info.
+            if (
+                model is Agent
+                and "agent_card" in data
+                and isinstance(data["agent_card"], dict)
+                and "runtime" not in data["agent_card"]
+                and isinstance(obj.agent_card, dict)
+                and "runtime" in obj.agent_card
+            ):
+                data = {
+                    **data,
+                    "agent_card": {**data["agent_card"], "runtime": obj.agent_card["runtime"]},
+                }
+
             diff = _changed(obj, data)
             if not diff:
                 report.unchanged.append(f"{label}/{slug}")

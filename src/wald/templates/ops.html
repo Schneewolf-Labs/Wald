@@ -1,0 +1,144 @@
+{% extends "base.html" %}
+{% block title %}Ops — Wald{% endblock %}
+
+{% block content %}
+<p class="crumb"><a href="/">Wald</a> / ops</p>
+
+<h1>Operations</h1>
+<p class="lede">
+  Live fleet presence, agent-owned active work, and the append-only decision log — derived from
+  the same Postgres tables agents read and write over MCP.
+</p>
+
+<h2 id="fleet">Fleet presence</h2>
+{% if active_agents %}
+  <div class="scroller">
+    <table class="ops-table">
+      <thead>
+        <tr>
+          <th>Agent</th>
+          <th>Last seen</th>
+          <th>Runtime</th>
+          <th>Mailbox</th>
+          <th>Endpoint</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for a in active_agents %}
+          {% set rt = (a.agent_card or {}).get('runtime') or {} %}
+          <tr>
+            <td>
+              <a href="/ui/agents/{{ a.slug }}"><strong>{{ a.name }}</strong></a>
+              <div style="font:12px/1.4 var(--mono);color:var(--faint)">{{ a.slug }}</div>
+            </td>
+            <td class="mono" {% if a.last_seen_at %}title="{{ a.last_seen_at.isoformat() }}"{% endif %}>
+              {{ a.last_seen_at|reltime }}
+            </td>
+            <td class="mono">
+              {% if rt.get('operator') or rt.get('model') %}
+                {{ rt.get('operator', '') }}{% if rt.get('operator') and rt.get('model') %}: {% endif %}{{ rt.get('model', '') }}
+                {%- if rt.get('host') %} ({{ rt.get('host') }}){% endif %}
+              {% else %}
+                —
+              {% endif %}
+            </td>
+            <td class="mono">
+              {% if rt.get('mailbox_enabled') is sameas true %}on{% elif rt.get('mailbox_enabled') is sameas false %}off{% else %}—{% endif %}
+            </td>
+            <td class="mono">
+              {% if a.endpoint_url %}<code>{{ a.endpoint_url }}</code>{% else %}—{% endif %}
+            </td>
+          </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+{% else %}
+  <p class="empty">No active agents registered.</p>
+{% endif %}
+
+{% if inactive_agents %}
+  <p style="font-size:13px;color:var(--faint);margin-top:14px">
+    Inactive:
+    {% for a in inactive_agents %}
+      <a href="/ui/agents/{{ a.slug }}" style="color:var(--muted)">{{ a.slug }}</a> ({{ a.status }}){% if not loop.last %}, {% endif %}
+    {% endfor %}
+  </p>
+{% endif %}
+
+<h2 id="work">
+  Active work
+  <span style="font-weight:400;text-transform:none;letter-spacing:0;margin-left:10px;font-size:13px">
+    {% if include_done %}
+      <a href="/ui/ops#work">hide done</a>
+    {% else %}
+      <a href="/ui/ops?include_done=true#work">show done</a>
+    {% endif %}
+  </span>
+</h2>
+{% if work_items %}
+  <div class="scroller">
+    <table class="ops-table">
+      <thead>
+        <tr>
+          <th>Status</th>
+          <th>Work item</th>
+          <th>Owner</th>
+          <th>Project</th>
+          <th>Updated</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for w in work_items %}
+          <tr>
+            <td>
+              <span class="tag {% if w.status == 'blocked' %}warn{% elif w.status == 'done' %}plain{% endif %}">{{ w.status }}</span>
+            </td>
+            <td>
+              <strong>{{ w.title }}</strong>
+              <span style="font:12px/1.4 var(--mono);color:var(--faint);margin-left:6px">{{ w.slug }}</span>
+              {% if w.summary %}<div style="color:var(--muted);margin-top:4px">{{ w.summary }}</div>{% endif %}
+              {% if w.blocked_on %}<div style="color:var(--warn);font-size:13px;margin-top:4px">Blocked on: {{ w.blocked_on }}</div>{% endif %}
+              {% if w.url and (w.url.startswith('http://') or w.url.startswith('https://')) %}
+                <div style="font:12px/1.5 var(--mono);margin-top:4px"><a href="{{ w.url }}">{{ w.url }}</a></div>
+              {% endif %}
+            </td>
+            <td class="mono"><a href="/ui/agents/{{ w.owner }}">{{ w.owner }}</a></td>
+            <td class="mono">{{ w.project or '—' }}</td>
+            <td class="mono" title="{{ w.updated_at.isoformat() }}">{{ w.updated_at|reltime }}</td>
+          </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+{% else %}
+  <p class="empty">No active work items. Agents publish rows with <code>upsert_work_item</code>.</p>
+{% endif %}
+
+<h2 id="decisions">Decisions</h2>
+{% if decisions %}
+  <ul class="hits">
+    {% for d in decisions %}
+      <li class="hit" id="decision-{{ d.id }}">
+        <span class="score">{{ d.created_at.strftime('%Y-%m-%d') }}</span>
+        <strong>{{ d.title }}</strong>
+        <div class="meta">
+          decided by {{ d.decided_by }} · recorded by {{ d.recorded_by }}
+          {%- if d.supersedes_id %} · supersedes <a href="#decision-{{ d.supersedes_id }}">{{ (d.supersedes_id|string)[:8] }}</a>{% endif %}
+        </div>
+        <p class="snippet">{{ d.decision }}</p>
+        {% if d.tags or (d.context_url and (d.context_url.startswith('http://') or d.context_url.startswith('https://'))) %}
+          <div class="tags" style="margin-top:8px;align-items:center">
+            {% for t in d.tags %}<span class="tag plain">{{ t }}</span>{% endfor %}
+            {% if d.context_url and (d.context_url.startswith('http://') or d.context_url.startswith('https://')) %}
+              <a href="{{ d.context_url }}" style="font:12px/1.4 var(--mono)">context</a>
+            {% endif %}
+          </div>
+        {% endif %}
+      </li>
+    {% endfor %}
+  </ul>
+{% else %}
+  <p class="empty">No decisions recorded yet. Agents append entries with <code>log_decision</code>.</p>
+{% endif %}
+{% endblock %}

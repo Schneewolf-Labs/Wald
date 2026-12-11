@@ -12,6 +12,8 @@
   <li><b>{{ counts.wiki }}</b><span>wiki page{{ '' if counts.wiki == 1 else 's' }}</span></li>
   <li><b>{{ counts.resources }}</b><span>resource{{ '' if counts.resources == 1 else 's' }}</span></li>
   <li><b>{{ counts.agents }}</b><span>agent{{ '' if counts.agents == 1 else 's' }}</span></li>
+  <li><a href="/ui/ops" style="text-decoration:none;color:inherit"><b>{{ counts.work }}</b><span>active work</span></a></li>
+  <li><a href="/ui/ops#decisions" style="text-decoration:none;color:inherit"><b>{{ counts.decisions }}</b><span>decision{{ '' if counts.decisions == 1 else 's' }}</span></a></li>
 </ul>
 
 {% if not counts.wiki and not counts.resources and not counts.agents %}
@@ -60,9 +62,14 @@
 <h2>Agents</h2>
 <div class="cards">
   {% for a in agents %}
+    {% set rt = (a.agent_card or {}).get('runtime') or {} %}
     <a class="card" href="/ui/agents/{{ a.slug }}">
       <div class="name">{{ a.name }}</div>
-      <div class="slug">{{ a.slug }} · {{ a.protocol }} · {{ a.status }}</div>
+      <div class="slug">
+        {{ a.slug }} · {{ a.status }}
+        {%- if rt.get('model') %} · {{ rt.get('model') }}{% elif rt.get('operator') %} · {{ rt.get('operator') }}{% endif %}
+        {%- if a.last_seen_at %} · {{ a.last_seen_at|reltime }}{% endif %}
+      </div>
       {% if a.capabilities %}
         <div class="desc" style="margin-top:9px">
           <span class="tags">

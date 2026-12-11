@@ -196,3 +196,35 @@ def test_malformed_grant_fails_the_load_and_names_the_file(session, tmp_path):
     # but diagnosed from the far end of an MCP connection instead of at the file.
     with pytest.raises(SeedError, match="scoped.toml"):
         seed(session, _agent_dir(tmp_path, 'grants = ["wiki:destroy:*"]'))
+
+
+def test_seeding_agent_preserves_live_runtime_card(session, tmp_path):
+    from wald.models import Agent
+
+    (tmp_path / "agents").mkdir()
+    card_file = tmp_path / "agents" / "emma.toml"
+    card_file.write_text(
+        'name = "Emma"\n[agent_card]\nhost = "silberfang"\nmodel = "old"\n'
+    )
+    seed(session, tmp_path)
+
+    agent = session.scalar(select(Agent).where(Agent.slug == "emma"))
+    agent.agent_card = {
+        **agent.agent_card,
+        "runtime": {"operator": "local", "model": "qwen4-enpitsu-graft", "mailbox_enabled": True},
+    }
+    session.flush()
+
+    # Re-seeding unchanged TOML stays unchanged and keeps live runtime metadata.
+    report = seed(session, tmp_path)
+    assert report.unchanged == ["agent/emma"]
+    assert agent.agent_card["runtime"]["model"] == "qwen4-enpitsu-graft"
+
+    # Editing curated fields updates them while still keeping live runtime metadata.
+    card_file.write_text(
+        'name = "Emma"\n[agent_card]\nhost = "silberfang"\nmodel = "qwen4-graft"\n'
+    )
+    report2 = seed(session, tmp_path)
+    assert report2.updated == ["agent/emma"]
+    assert agent.agent_card["model"] == "qwen4-graft"
+    assert agent.agent_card["runtime"]["model"] == "qwen4-enpitsu-graft"
