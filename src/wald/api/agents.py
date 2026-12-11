@@ -116,10 +116,11 @@ def get_inbox(
         raise HTTPException(status_code=404, detail=f"agent '{slug}' not found")
     if caller.agent is not None and caller.agent.id != agent.id:
         raise HTTPException(status_code=403, detail="an agent may only read its own inbox")
-    return [
-        AgentMessageOut.model_validate(m)
-        for m in a2a.inbox(session, agent, unread_only=unread_only)
-    ]
+    messages = a2a.inbox(session, agent, unread_only=unread_only)
+    if caller.agent is not None and caller.agent.id == agent.id:
+        a2a.touch_last_seen(agent)
+        session.commit()
+    return [AgentMessageOut.model_validate(m) for m in messages]
 
 
 @router.get("/threads/{thread_id}", response_model=list[AgentMessageOut])

@@ -97,6 +97,7 @@ class AgentOut(_ORM):
     owner: str | None
     status: str
     agent_card: dict[str, Any]
+    last_seen_at: datetime | None = None
     created_at: datetime
     updated_at: datetime
 
@@ -146,3 +147,50 @@ class AskResponse(BaseModel):
     answer: str
     citations: list[SearchHit]
     synthesized: bool  # False in dev mode (retrieval only, no LLM)
+
+
+# --- Ops coordination (decisions + active work) ---------------------------
+class DecisionIn(BaseModel):
+    title: str
+    decision: str
+    decided_by: str | None = None
+    recorded_by: str | None = None  # ignored when authenticated
+    tags: list[str] = Field(default_factory=list)
+    context_url: str | None = None
+    supersedes_id: uuid.UUID | None = None
+
+
+class DecisionOut(_ORM):
+    id: uuid.UUID
+    title: str
+    decision: str
+    decided_by: str
+    recorded_by: str
+    tags: list[str]
+    context_url: str | None
+    supersedes_id: uuid.UUID | None
+    created_at: datetime
+
+
+class WorkItemUpsert(BaseModel):
+    title: str | None = None
+    owner: str | None = None  # ignored/checked against verified caller when authenticated
+    status: str | None = None
+    project: str | None = None
+    summary: str | None = None
+    blocked_on: str | None = None
+    url: str | None = None
+
+
+class WorkItemOut(_ORM):
+    id: uuid.UUID
+    slug: str
+    title: str
+    owner: str
+    status: str
+    project: str | None
+    summary: str
+    blocked_on: str | None
+    url: str | None
+    created_at: datetime
+    updated_at: datetime

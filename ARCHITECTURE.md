@@ -54,12 +54,22 @@ All tables share a UUID primary key and `created_at` / `updated_at`.
 
 ### Agent directory + A2A
 - `agent` — `slug`, `name`, `description`, `capabilities[]`, `endpoint_url`, `protocol`
-  (mcp | a2a | http), `auth` (JSON), `owner`, `status`, `agent_card` (JSON: full descriptor).
+  (mcp | a2a | http), `auth` (JSON), `owner`, `status`, `agent_card` (JSON: curated + live
+  runtime descriptor, shallow-merged on registration), `last_seen_at` (live presence touched on
+  registration, mailbox polls, mail sends, and ops writes).
 - `agent_message` — `thread_id`, `from_agent_id`, `to_agent_id`, `role`, `content`, `status`
   (queued | delivered | read | failed). The minimal substrate for routing messages between agents.
 
+### Operational coordination
+- `decision` — append-only decision log (`title`, `decision`, `decided_by`, `recorded_by`,
+  `tags[]`, `context_url`, `supersedes_id`). Indexed into `embedding` so `search_wald` and
+  `ask_wald` retrieve decisions directly.
+- `work_item` — agent-owned active work board (`slug`, `title`, `owner`, `status` in
+  `in_progress | blocked | review | done`, `project`, `summary`, `blocked_on`, `url`). With
+  auth on, each agent may only create or modify its own rows.
+
 ### RAG
-- `embedding` — unified index across pillars: `source_type` (wiki | resource | agent),
+- `embedding` — unified index across pillars: `source_type` (wiki | resource | agent | decision),
   `source_id`, `chunk_index`, `content` (text), `embedding` (vector), `meta` (JSON). One table so
   search spans everything in a single query.
 

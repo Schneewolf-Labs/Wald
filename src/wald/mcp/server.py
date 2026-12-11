@@ -31,8 +31,8 @@ from wald.config import get_settings
 from wald.db import SchemaMismatch, SessionLocal, check_embedding_dim, engine
 from wald.guards import serving_problem
 from wald.mcp.auth import WaldTokenVerifier, authenticated_slug, caller_or
-from wald.models import Agent, Resource, WikiPage
-from wald.services import a2a, authz, background, rag
+from wald.models import Agent, Decision, Resource, WikiPage, WorkItem
+from wald.services import a2a, authz, background, ops, rag
 from wald.services import search as search_svc
 from wald.services import wiki as wiki_svc
 
@@ -129,6 +129,38 @@ def _agent_summary(agent: Agent) -> dict[str, Any]:
         "endpoint_url": agent.endpoint_url,
         "owner": agent.owner,
         "status": agent.status,
+        "agent_card": dict(agent.agent_card or {}),
+        "last_seen_at": agent.last_seen_at.isoformat() if agent.last_seen_at else None,
+    }
+
+
+def _decision_summary(dec: Decision) -> dict[str, Any]:
+    return {
+        "id": str(dec.id),
+        "title": dec.title,
+        "decision": dec.decision,
+        "decided_by": dec.decided_by,
+        "recorded_by": dec.recorded_by,
+        "tags": list(dec.tags),
+        "context_url": dec.context_url,
+        "supersedes_id": str(dec.supersedes_id) if dec.supersedes_id else None,
+        "created_at": dec.created_at.isoformat(),
+    }
+
+
+def _work_item_summary(item: WorkItem) -> dict[str, Any]:
+    return {
+        "id": str(item.id),
+        "slug": item.slug,
+        "title": item.title,
+        "owner": item.owner,
+        "status": item.status,
+        "project": item.project,
+        "summary": item.summary,
+        "blocked_on": item.blocked_on,
+        "url": item.url,
+        "created_at": item.created_at.isoformat(),
+        "updated_at": item.updated_at.isoformat(),
     }
 
 
@@ -315,17 +347,21 @@ def register_agent(
     endpoint_url: str | None = None,
     protocol: str | None = None,
     owner: str | None = None,
+    agent_card: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Announce this agent to the registry, or update its existing entry.
 
     Lets a fleet discover itself instead of every instance carrying a hand-maintained list
-    of every other instance. Re-registering after a restart updates the same row.
+    of every other instance. Re-registering after a restart updates the same row and
+    records a fresh `last_seen_at` timestamp.
 
     Only the fields you pass change. Omitted (or null) fields keep their current value on
     an existing entry -- usually one an operator curated -- and take defaults on a new one
     (description "", capabilities [], protocol "mcp"). Pass `capabilities=[]` to clear
-    them; the other fields cannot be cleared from here. `updated` in the result lists the
-    fields that actually changed.
+    them; the other fields cannot be cleared from here. `agent_card` merges shallowly into
+    the existing card so live runtime metadata (model, operator, mailbox status) coexists
+    with operator-curated fields. `updated` in the result lists the fields that actually
+    changed.
 
     Registration never changes `status`. A new entry starts `active`; an existing one keeps
     whatever status it has. If an operator has set this agent `offline` or `retired`, it
@@ -349,6 +385,7 @@ def register_agent(
             "endpoint_url": endpoint_url,
             "protocol": protocol,
             "owner": owner,
+            "agent_card": agent_card,
         }
         agent, created = a2a.register(session, {"slug": slug, **provided})
         state = sa_inspect(agent)
@@ -368,8 +405,9 @@ def register_agent(
             )
         if created or _INDEXED_AGENT_FIELDS.intersection(updated):
             background.finish_write(session, "agent", agent)
-        elif updated:
-            session.commit()  # nothing search sees changed, so no re-embedding
+        else:
+            # Persist `last_seen_at` (and non-indexed card updates) without re-embedding.
+            session.commit()
         return result
 
 
@@ -430,6 +468,7 @@ def read_inbox(
     """
     with SessionLocal() as session:
         target = _require_agent(session, _caller(agent), "recipient")
+        a2a.touch_last_seen(target)
         messages = a2a.inbox(session, target, unread_only=unread_only)[:limit]
         a2a.mark_delivered(messages)
         out = [_message_summary(m) for m in messages]
@@ -463,6 +502,154 @@ def get_conversation(thread_id: str) -> list[dict[str, Any]]:
             if not a2a.in_thread(session, thread, reader):
                 raise ToolError(f"no thread '{thread_id}' involving '{reader.slug}'")
         return [_message_summary(m) for m in a2a.thread(session, thread)]
+
+
+# --- Ops coordination (decisions + active work) ---------------------------
+@mcp.tool()
+def log_decision(
+    title: str,
+    decision: str,
+    decided_by: str | None = None,
+    tags: list[str] | None = None,
+    context_url: str | None = None,
+    supersedes_id: str | None = None,
+    recorded_by: str | None = None,
+) -> dict[str, Any]:
+    """Append a lab or architectural decision to the structured decision log.
+
+    Decisions are append-only: never overwrite history; pass `supersedes_id` to amend a
+    prior decision. With authentication on, `recorded_by` comes from the bearer token and
+    the claimed `recorded_by` parameter is ignored. `decided_by` defaults to `recorded_by`.
+    """
+    with SessionLocal() as session:
+        verified = authenticated_slug()
+        if _settings.require_auth and not verified:
+            raise ToolError("authentication is required and this request carries no verified agent")
+        recorder = verified or recorded_by or "mcp"
+        decider = decided_by or recorder
+        sup = _parse_uuid(supersedes_id, "supersedes_id") if supersedes_id else None
+        try:
+            row = ops.log_decision(
+                session,
+                title=title,
+                decision=decision,
+                decided_by=decider,
+                recorded_by=recorder,
+                tags=tags,
+                context_url=context_url,
+                supersedes_id=sup,
+            )
+        except ValueError as exc:
+            raise ToolError(str(exc)) from exc
+        if verified:
+            caller_agent = a2a.resolve_agent(session, verified)
+            if caller_agent is not None:
+                a2a.touch_last_seen(caller_agent)
+        out = _decision_summary(row)
+        background.finish_write(session, "decision", row)
+        return out
+
+
+@mcp.tool()
+def list_decisions(
+    limit: int = 20,
+    tag: str | None = None,
+    decided_by: str | None = None,
+) -> list[dict[str, Any]]:
+    """List recorded decisions, newest first, optionally filtered by tag or decider."""
+    with SessionLocal() as session:
+        return [
+            _decision_summary(d)
+            for d in ops.list_decisions(session, limit=limit, tag=tag, decided_by=decided_by)
+        ]
+
+
+@mcp.tool()
+def upsert_work_item(
+    slug: str,
+    title: str | None = None,
+    status: str | None = None,
+    project: str | None = None,
+    summary: str | None = None,
+    blocked_on: str | None = None,
+    url: str | None = None,
+    owner: str | None = None,
+) -> dict[str, Any]:
+    """Publish or update a work item owned by this agent on the lab coordination board.
+
+    Each agent owns its own rows so peers can inspect active work without polling each
+    other over mail. `status` is one of `in_progress`, `blocked`, `review`, or `done`.
+    Omitted fields keep their current value on update; pass `""` to clear `blocked_on`,
+    `url`, or `project`. `title` is required when creating a new slug.
+
+    With authentication on, `owner` is bound to the bearer token and an agent may only
+    create or update its own work items.
+    """
+    with SessionLocal() as session:
+        verified = authenticated_slug()
+        if _settings.require_auth and not verified:
+            raise ToolError("authentication is required and this request carries no verified agent")
+        existing = ops.get_work_item(session, slug)
+        if verified:
+            if owner is not None and owner != verified:
+                raise ToolError(
+                    f"authenticated as '{verified}'; an agent may only manage its own work items"
+                )
+            if existing is not None and existing.owner != verified:
+                raise ToolError(
+                    f"work item '{slug}' is owned by '{existing.owner}'; "
+                    f"'{verified}' may only update its own work items"
+                )
+            resolved_owner = verified
+        else:
+            resolved_owner = owner or (existing.owner if existing is not None else "")
+            if not resolved_owner:
+                raise ToolError("owner is required when authentication is disabled")
+        try:
+            item, created = ops.upsert_work_item(
+                session,
+                slug=slug,
+                owner=resolved_owner,
+                title=title,
+                status=status,
+                project=project,
+                summary=summary,
+                blocked_on=blocked_on,
+                url=url,
+            )
+        except ValueError as exc:
+            raise ToolError(str(exc)) from exc
+        if verified:
+            caller_agent = a2a.resolve_agent(session, verified)
+            if caller_agent is not None:
+                a2a.touch_last_seen(caller_agent)
+        out = {**_work_item_summary(item), "created": created}
+        session.commit()
+        return out
+
+
+@mcp.tool()
+def list_work_items(
+    status: str | None = None,
+    owner: str | None = None,
+    project: str | None = None,
+    include_done: bool = False,
+    limit: int = 50,
+) -> list[dict[str, Any]]:
+    """List active work items across the fleet (excludes `done` unless `include_done=True`)."""
+    with SessionLocal() as session:
+        try:
+            items = ops.list_work_items(
+                session,
+                status=status,
+                owner=owner,
+                project=project,
+                include_done=include_done,
+                limit=limit,
+            )
+        except ValueError as exc:
+            raise ToolError(str(exc)) from exc
+        return [_work_item_summary(i) for i in items]
 
 
 def run() -> None:

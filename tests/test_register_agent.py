@@ -128,7 +128,9 @@ def test_new_registration_gets_defaults(session, server):
     assert out["created"] is True
     assert out["active"] is True
     assert "note" not in out
-    assert out["registered"] == {
+    registered = out["registered"]
+    assert registered["last_seen_at"] is not None
+    assert {k: v for k, v in registered.items() if k != "last_seen_at"} == {
         "slug": "fresh",
         "name": "Fresh",
         "description": "",
@@ -137,7 +139,38 @@ def test_new_registration_gets_defaults(session, server):
         "endpoint_url": None,
         "owner": None,
         "status": "active",
+        "agent_card": {},
     }
+
+
+def test_agent_card_merges_without_clobbering_curated_keys(session, server, curated):
+    curated.agent_card = {"host": "silberfang", "context_per_session": 65536}
+    session.flush()
+
+    out = server.register_agent(
+        slug="kira",
+        name="Kira",
+        agent_card={"runtime": {"operator": "local", "model": "qwen4-35b-graft"}},
+    )
+    assert out["updated"] == ["agent_card"]
+    row = _row(session)
+    assert row.agent_card == {
+        "host": "silberfang",
+        "context_per_session": 65536,
+        "runtime": {"operator": "local", "model": "qwen4-35b-graft"},
+    }
+    assert out["registered"]["agent_card"] == row.agent_card
+    assert out["registered"]["last_seen_at"] is not None
+
+    # Re-sending the same card reports no updated fields and skips re-embedding.
+    with patch.object(server.background, "finish_write") as finish:
+        again = server.register_agent(
+            slug="kira",
+            name="Kira",
+            agent_card={"runtime": {"operator": "local", "model": "qwen4-35b-graft"}},
+        )
+    assert again["updated"] == []
+    finish.assert_not_called()
 
 
 @pytest.mark.parametrize("status", ["retired", "offline", "inactive"])
