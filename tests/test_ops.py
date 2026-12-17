@@ -261,3 +261,94 @@ def test_work_item_ownership_enforced_mcp_and_rest(session, server):
     assert ok.json()["owner"] == "emma"
     session.expire_all()
     assert a2a.resolve_agent(session, "emma").last_seen_at is not None
+
+
+def test_backlog_unowned_claim_release_and_board_separation(session, server):
+    _, lyra_tok = _agent(session, "lyra", with_token=True)
+    _, emma_tok = _agent(session, "emma", with_token=True)
+
+    # Create an unowned backlog item via authenticated MCP; stays off default active board.
+    with patch.object(server, "authenticated_slug", return_value="lyra"):
+        queued = server.upsert_work_item(
+            slug="agent-per-machine",
+            title="Distribute specialist agents across machines",
+            status="backlog",
+            project="infra",
+            summary="Pico -> murasame, Mira -> spark.",
+        )
+        assert queued["created"] is True
+        assert queued["status"] == "backlog"
+        assert queued["owner"] is None
+
+        # Cannot create a backlog item stamped with someone else's owner.
+        with pytest.raises(ToolError, match="may only manage its own"):
+            server.upsert_work_item(
+                slug="spoof-backlog",
+                title="Nope",
+                status="backlog",
+                owner="emma",
+            )
+
+        # Active board excludes backlog by default, even when include_done=True.
+        assert server.list_work_items() == []
+        assert server.list_work_items(include_done=True) == []
+        assert [i["slug"] for i in server.list_work_items(status="backlog")] == [
+            "agent-per-machine"
+        ]
+        assert [i["slug"] for i in server.list_work_items(include_backlog=True)] == [
+            "agent-per-machine"
+        ]
+
+    # Another agent can enrich an unowned backlog item without claiming it...
+    with patch.object(server, "authenticated_slug", return_value="emma"):
+        refined = server.upsert_work_item(
+            slug="agent-per-machine",
+            summary="Pico -> murasame (Win10/4090), Mira -> spark (aarch64).",
+        )
+        assert refined["status"] == "backlog"
+        assert refined["owner"] is None
+
+        # ...and can claim it by moving it to in_progress.
+        claimed = server.upsert_work_item(slug="agent-per-machine", status="in_progress")
+        assert claimed["status"] == "in_progress"
+        assert claimed["owner"] == "emma"
+        assert [i["slug"] for i in server.list_work_items()] == ["agent-per-machine"]
+
+    # Once claimed by emma, lyra cannot edit it.
+    with patch.object(server, "authenticated_slug", return_value="lyra"):
+        with pytest.raises(ToolError, match="owned by 'emma'"):
+            server.upsert_work_item(slug="agent-per-machine", status="done")
+
+    # REST mirrors the same contract: release back to unowned backlog, reject empty active owner.
+    client = _client(session, require_auth=True)
+    bad = client.put(
+        "/work/agent-per-machine",
+        headers={"Authorization": f"Bearer {emma_tok}"},
+        json={"owner": ""},
+    )
+    assert bad.status_code == 422
+
+    released = client.put(
+        "/work/agent-per-machine",
+        headers={"Authorization": f"Bearer {emma_tok}"},
+        json={"status": "backlog", "owner": ""},
+    )
+    assert released.status_code == 200
+    assert released.json()["status"] == "backlog"
+    assert released.json()["owner"] is None
+
+    # Default GET /work excludes backlog; status=backlog and include_backlog=true surface it.
+    assert client.get("/work", headers={"Authorization": f"Bearer {lyra_tok}"}).json() == []
+    backlog_rows = client.get(
+        "/work?status=backlog", headers={"Authorization": f"Bearer {lyra_tok}"}
+    ).json()
+    assert [r["slug"] for r in backlog_rows] == ["agent-per-machine"]
+
+    # Now lyra can claim the released item over REST.
+    reclaimed = client.put(
+        "/work/agent-per-machine",
+        headers={"Authorization": f"Bearer {lyra_tok}"},
+        json={"status": "in_progress"},
+    )
+    assert reclaimed.status_code == 200
+    assert reclaimed.json()["owner"] == "lyra"

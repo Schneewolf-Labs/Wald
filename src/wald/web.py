@@ -208,6 +208,7 @@ def ops_page(
     active_agents = [a for a in agents if a.status == "active"]
     inactive_agents = [a for a in agents if a.status != "active"]
     work_items = ops.list_work_items(session, include_done=include_done, limit=100)
+    backlog_items = ops.list_work_items(session, status="backlog", limit=100)
     decisions = ops.list_decisions(session, limit=50)
     return templates.TemplateResponse(
         request,
@@ -216,6 +217,7 @@ def ops_page(
             "active_agents": active_agents,
             "inactive_agents": inactive_agents,
             "work_items": work_items,
+            "backlog_items": backlog_items,
             "decisions": decisions,
             "include_done": include_done,
         },

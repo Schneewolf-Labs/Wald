@@ -63,6 +63,7 @@ def list_work(
     owner: str | None = None,
     project: str | None = None,
     include_done: bool = False,
+    include_backlog: bool = False,
     limit: int = Query(default=50, ge=1, le=200),
     session: Session = Depends(get_session),
     caller: Caller = Depends(get_caller),
@@ -74,6 +75,7 @@ def list_work(
             owner=owner,
             project=project,
             include_done=include_done,
+            include_backlog=include_backlog,
             limit=limit,
         )
     except ValueError as exc:
@@ -89,29 +91,13 @@ def upsert_work(
     caller: Caller = Depends(get_caller),
 ) -> WorkItemOut:
     existing = ops.get_work_item(session, slug)
-    if caller.slug is not None:
-        if body.owner is not None and body.owner != caller.slug:
-            raise HTTPException(
-                status_code=403,
-                detail=f"authenticated as '{caller.slug}'; an agent may only manage its own work items",
-            )
-        if existing is not None and existing.owner != caller.slug:
-            raise HTTPException(
-                status_code=403,
-                detail=(
-                    f"work item '{slug}' is owned by '{existing.owner}'; "
-                    f"'{caller.slug}' may only update its own work items"
-                ),
-            )
-        owner = caller.slug
-    else:
-        owner = body.owner or (existing.owner if existing is not None else "")
-        if not owner:
-            raise HTTPException(
-                status_code=422, detail="owner is required when authentication is disabled"
-            )
-
     try:
+        owner = ops.resolve_work_owner(
+            existing,
+            caller_slug=caller.slug,
+            requested_owner=body.owner,
+            requested_status=body.status,
+        )
         item, _ = ops.upsert_work_item(
             session,
             slug=slug,
@@ -123,6 +109,8 @@ def upsert_work(
             blocked_on=body.blocked_on,
             url=body.url,
         )
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 

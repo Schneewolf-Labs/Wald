@@ -575,37 +575,30 @@ def upsert_work_item(
     url: str | None = None,
     owner: str | None = None,
 ) -> dict[str, Any]:
-    """Publish or update a work item owned by this agent on the lab coordination board.
+    """Publish or update a work item on the lab coordination board.
 
-    Each agent owns its own rows so peers can inspect active work without polling each
-    other over mail. `status` is one of `in_progress`, `blocked`, `review`, or `done`.
+    `status` is one of `backlog`, `in_progress`, `blocked`, `review`, or `done`.
+    Backlog items default to unowned (`owner: null`) and stay off the active board until an
+    agent claims them by flipping status to `in_progress` (or setting `owner` to itself).
     Omitted fields keep their current value on update; pass `""` to clear `blocked_on`,
-    `url`, or `project`. `title` is required when creating a new slug.
+    `url`, `project`, or `owner` (when releasing back to `backlog`). `title` is required when
+    creating a new slug.
 
-    With authentication on, `owner` is bound to the bearer token and an agent may only
-    create or update its own work items.
+    With authentication on, an agent may only manage its own work items or unowned backlog
+    entries — never another agent's owned work item.
     """
     with SessionLocal() as session:
         verified = authenticated_slug()
         if _settings.require_auth and not verified:
             raise ToolError("authentication is required and this request carries no verified agent")
         existing = ops.get_work_item(session, slug)
-        if verified:
-            if owner is not None and owner != verified:
-                raise ToolError(
-                    f"authenticated as '{verified}'; an agent may only manage its own work items"
-                )
-            if existing is not None and existing.owner != verified:
-                raise ToolError(
-                    f"work item '{slug}' is owned by '{existing.owner}'; "
-                    f"'{verified}' may only update its own work items"
-                )
-            resolved_owner = verified
-        else:
-            resolved_owner = owner or (existing.owner if existing is not None else "")
-            if not resolved_owner:
-                raise ToolError("owner is required when authentication is disabled")
         try:
+            resolved_owner = ops.resolve_work_owner(
+                existing,
+                caller_slug=verified,
+                requested_owner=owner,
+                requested_status=status,
+            )
             item, created = ops.upsert_work_item(
                 session,
                 slug=slug,
@@ -617,7 +610,7 @@ def upsert_work_item(
                 blocked_on=blocked_on,
                 url=url,
             )
-        except ValueError as exc:
+        except (PermissionError, ValueError) as exc:
             raise ToolError(str(exc)) from exc
         if verified:
             caller_agent = a2a.resolve_agent(session, verified)
@@ -634,9 +627,15 @@ def list_work_items(
     owner: str | None = None,
     project: str | None = None,
     include_done: bool = False,
+    include_backlog: bool = False,
     limit: int = 50,
 ) -> list[dict[str, Any]]:
-    """List active work items across the fleet (excludes `done` unless `include_done=True`)."""
+    """List active work items across the fleet.
+
+    By default returns only active work (`in_progress`, `blocked`, `review`). Pass
+    `status="backlog"` (or `include_backlog=True`) to inspect queued future work, and
+    `status="done"` (or `include_done=True`) to inspect completed work.
+    """
     with SessionLocal() as session:
         try:
             items = ops.list_work_items(
@@ -645,6 +644,7 @@ def list_work_items(
                 owner=owner,
                 project=project,
                 include_done=include_done,
+                include_backlog=include_backlog,
                 limit=limit,
             )
         except ValueError as exc:
