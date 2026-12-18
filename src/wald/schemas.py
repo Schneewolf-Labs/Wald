@@ -186,7 +186,7 @@ class WorkItemOut(_ORM):
     id: uuid.UUID
     slug: str
     title: str
-    owner: str
+    owner: str | None
     status: str
     project: str | None
     summary: str

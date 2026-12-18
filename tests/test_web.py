@@ -215,6 +215,14 @@ def test_ops_page_renders_presence_work_and_decisions(client, session):
         title="Already shipped",
         status="done",
     )
+    ops.upsert_work_item(
+        session,
+        slug="future-idea",
+        title="Move Pico to Murasame",
+        project="infra",
+        status="backlog",
+        summary="Future machine split.",
+    )
     dec = ops.log_decision(
         session,
         title="Use structured decision log",
@@ -233,6 +241,9 @@ def test_ops_page_renders_presence_work_and_decisions(client, session):
     assert "Build Wald ops UI" in body
     assert "Blocked on: review" in body
     assert "Already shipped" not in body  # done hidden by default
+    assert "Move Pico to Murasame" in body  # rendered in Backlog section
+    assert "unassigned" in body
+    assert "/ui/agents/None" not in body
     assert "Use structured decision log" in body
     assert "<script>" not in body
     assert "&lt;script&gt;" in body

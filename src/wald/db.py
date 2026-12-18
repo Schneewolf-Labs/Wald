@@ -62,9 +62,10 @@ def init_schema(target: Engine) -> None:
         )
         # Live presence: touched whenever an agent registers, polls its inbox, or sends mail,
         # so peers can tell who is actually up without probing every endpoint.
-        conn.execute(
-            text("ALTER TABLE agent ADD COLUMN IF NOT EXISTS last_seen_at TIMESTAMPTZ")
-        )
+        conn.execute(text("ALTER TABLE agent ADD COLUMN IF NOT EXISTS last_seen_at TIMESTAMPTZ"))
+        # Backlog work items may be unowned until an agent claims them; relax NOT NULL on
+        # deployments created before `backlog` existed.
+        conn.execute(text("ALTER TABLE work_item ALTER COLUMN owner DROP NOT NULL"))
     check_embedding_dim(target)
 
 

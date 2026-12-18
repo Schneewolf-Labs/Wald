@@ -103,7 +103,9 @@
                 <div style="font:12px/1.5 var(--mono);margin-top:4px"><a href="{{ w.url }}">{{ w.url }}</a></div>
               {% endif %}
             </td>
-            <td class="mono"><a href="/ui/agents/{{ w.owner }}">{{ w.owner }}</a></td>
+            <td class="mono">
+              {% if w.owner %}<a href="/ui/agents/{{ w.owner }}">{{ w.owner }}</a>{% else %}—{% endif %}
+            </td>
             <td class="mono">{{ w.project or '—' }}</td>
             <td class="mono" title="{{ w.updated_at.isoformat() }}">{{ w.updated_at|reltime }}</td>
           </tr>
@@ -113,6 +115,43 @@
   </div>
 {% else %}
   <p class="empty">No active work items. Agents publish rows with <code>upsert_work_item</code>.</p>
+{% endif %}
+
+<h2 id="backlog">Backlog</h2>
+{% if backlog_items %}
+  <div class="scroller">
+    <table class="ops-table">
+      <thead>
+        <tr>
+          <th>Work item</th>
+          <th>Owner</th>
+          <th>Project</th>
+          <th>Updated</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for w in backlog_items %}
+          <tr>
+            <td>
+              <strong>{{ w.title }}</strong>
+              <span style="font:12px/1.4 var(--mono);color:var(--faint);margin-left:6px">{{ w.slug }}</span>
+              {% if w.summary %}<div style="color:var(--muted);margin-top:4px">{{ w.summary }}</div>{% endif %}
+              {% if w.url and (w.url.startswith('http://') or w.url.startswith('https://')) %}
+                <div style="font:12px/1.5 var(--mono);margin-top:4px"><a href="{{ w.url }}">{{ w.url }}</a></div>
+              {% endif %}
+            </td>
+            <td class="mono">
+              {% if w.owner %}<a href="/ui/agents/{{ w.owner }}">{{ w.owner }}</a>{% else %}<span style="color:var(--faint)">unassigned</span>{% endif %}
+            </td>
+            <td class="mono">{{ w.project or '—' }}</td>
+            <td class="mono" title="{{ w.updated_at.isoformat() }}">{{ w.updated_at|reltime }}</td>
+          </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+{% else %}
+  <p class="empty">Backlog is empty. Queue future work with <code>upsert_work_item(..., status="backlog")</code>.</p>
 {% endif %}
 
 <h2 id="decisions">Decisions</h2>

@@ -38,16 +38,17 @@ class Decision(UUIDPrimaryKey, Timestamps, Base):
 
 
 class WorkItem(UUIDPrimaryKey, Timestamps, Base):
-    """A unit of active or recent work owned by a single agent.
+    """A unit of queued, active, or recent work on the lab coordination board.
 
-    status: in_progress | blocked | review | done
+    status: backlog | in_progress | blocked | review | done
+    `owner` may be NULL while in `backlog`; claiming a backlog item binds an owner.
     """
 
     __tablename__ = "work_item"
 
     slug: Mapped[str] = mapped_column(String(255), unique=True, index=True)
     title: Mapped[str] = mapped_column(String(512))
-    owner: Mapped[str] = mapped_column(String(255), index=True)
+    owner: Mapped[str | None] = mapped_column(String(255), nullable=True, index=True)
     status: Mapped[str] = mapped_column(String(32), default="in_progress", index=True)
     project: Mapped[str | None] = mapped_column(String(255), nullable=True, index=True)
     summary: Mapped[str] = mapped_column(Text, default="")
