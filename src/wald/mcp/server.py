@@ -31,6 +31,7 @@ from wald.config import get_settings
 from wald.db import SchemaMismatch, SessionLocal, check_embedding_dim, engine
 from wald.guards import serving_problem
 from wald.mcp.auth import WaldTokenVerifier, authenticated_slug, caller_or
+from wald.mcp.cache import cached, invalidate_cache
 from wald.models import Agent, Decision, Resource, WikiPage, WorkItem
 from wald.services import a2a, authz, background, ops, rag
 from wald.services import search as search_svc
@@ -187,6 +188,11 @@ def _message_summary(msg: Any) -> dict[str, Any]:
 @mcp.tool()
 def search_wald(query: str, top_k: int = 6) -> list[dict[str, Any]]:
     """Hybrid search across the wiki, resource directory, and agent registry."""
+    cache_key = f"search:{query}:{top_k}"
+    return cached(cache_key, lambda: _search_wald_inner(query, top_k))
+
+
+def _search_wald_inner(query: str, top_k: int) -> list[dict[str, Any]]:
     with SessionLocal() as session:
         grants = _caller_grants(session)
         return [
@@ -198,6 +204,11 @@ def search_wald(query: str, top_k: int = 6) -> list[dict[str, Any]]:
 @mcp.tool()
 def ask_wald(question: str, top_k: int = 6) -> dict[str, Any]:
     """Ask a natural-language question; returns a synthesized, cited answer."""
+    cache_key = f"ask:{question}:{top_k}"
+    return cached(cache_key, lambda: _ask_wald_inner(question, top_k))
+
+
+def _ask_wald_inner(question: str, top_k: int) -> dict[str, Any]:
     with SessionLocal() as session:
         grants = _caller_grants(session)
         return rag.ask(session, question, top_k=top_k, grants=grants).model_dump(mode="json")
@@ -206,6 +217,11 @@ def ask_wald(question: str, top_k: int = 6) -> dict[str, Any]:
 @mcp.tool()
 def get_wiki_page(slug: str) -> dict[str, Any]:
     """Fetch a wiki page by slug (returns title, markdown content, tags)."""
+    cache_key = f"wiki:{slug}"
+    return cached(cache_key, lambda: _get_wiki_page_inner(slug))
+
+
+def _get_wiki_page_inner(slug: str) -> dict[str, Any]:
     with SessionLocal() as session:
         grants = _caller_grants(session)
         page = session.scalar(select(WikiPage).where(WikiPage.slug == slug))
@@ -272,6 +288,7 @@ def write_wiki_page(
             "created": created,
         }
         background.finish_write(session, "wiki", page)
+        invalidate_cache()
         return result
 
 
@@ -279,6 +296,11 @@ def write_wiki_page(
 @mcp.tool()
 def list_resources(kind: str | None = None) -> list[dict[str, Any]]:
     """List enterprise resources, optionally filtered by kind (database/api/service/tool/dataset)."""
+    cache_key = f"resources:{kind or 'all'}"
+    return cached(cache_key, lambda: _list_resources_inner(kind))
+
+
+def _list_resources_inner(kind: str | None) -> list[dict[str, Any]]:
     with SessionLocal() as session:
         grants = _caller_grants(session)
         stmt = select(Resource).order_by(Resource.name)
@@ -297,6 +319,11 @@ def get_resource(slug: str) -> dict[str, Any]:
 
     `auth` holds a *reference* to where a credential lives, never the credential itself.
     """
+    cache_key = f"resource:{slug}"
+    return cached(cache_key, lambda: _get_resource_inner(slug))
+
+
+def _get_resource_inner(slug: str) -> dict[str, Any]:
     with SessionLocal() as session:
         grants = _caller_grants(session)
         r = session.scalar(select(Resource).where(Resource.slug == slug))
@@ -324,6 +351,11 @@ def get_resource(slug: str) -> dict[str, Any]:
 @mcp.tool()
 def find_agents(capability: str) -> list[dict[str, Any]]:
     """Discover registered agents that advertise a given capability."""
+    cache_key = f"find_agents:{capability}"
+    return cached(cache_key, lambda: _find_agents_inner(capability))
+
+
+def _find_agents_inner(capability: str) -> list[dict[str, Any]]:
     with SessionLocal() as session:
         return [_agent_summary(a) for a in a2a.find_agents_by_capability(session, capability)]
 
@@ -331,6 +363,11 @@ def find_agents(capability: str) -> list[dict[str, Any]]:
 @mcp.tool()
 def list_agents(include_inactive: bool = False) -> list[dict[str, Any]]:
     """List every agent in the registry — the fleet's peer directory."""
+    cache_key = f"list_agents:{include_inactive}"
+    return cached(cache_key, lambda: _list_agents_inner(include_inactive))
+
+
+def _list_agents_inner(include_inactive: bool) -> list[dict[str, Any]]:
     with SessionLocal() as session:
         stmt = select(Agent).order_by(Agent.name)
         if not include_inactive:
@@ -408,6 +445,7 @@ def register_agent(
         else:
             # Persist `last_seen_at` (and non-indexed card updates) without re-embedding.
             session.commit()
+        invalidate_cache()
         return result
 
 
@@ -450,6 +488,7 @@ def send_agent_message(
             thread_id=thread,
         )
         session.commit()
+        invalidate_cache()
         return {"message_id": str(msg.id), "thread_id": str(msg.thread_id), "status": msg.status}
 
 
@@ -547,6 +586,7 @@ def log_decision(
                 a2a.touch_last_seen(caller_agent)
         out = _decision_summary(row)
         background.finish_write(session, "decision", row)
+        invalidate_cache()
         return out
 
 
@@ -557,6 +597,13 @@ def list_decisions(
     decided_by: str | None = None,
 ) -> list[dict[str, Any]]:
     """List recorded decisions, newest first, optionally filtered by tag or decider."""
+    cache_key = f"decisions:{limit}:{tag or 'all'}:{decided_by or 'all'}"
+    return cached(cache_key, lambda: _list_decisions_inner(limit, tag, decided_by))
+
+
+def _list_decisions_inner(
+    limit: int, tag: str | None, decided_by: str | None
+) -> list[dict[str, Any]]:
     with SessionLocal() as session:
         return [
             _decision_summary(d)
@@ -618,6 +665,7 @@ def upsert_work_item(
                 a2a.touch_last_seen(caller_agent)
         out = {**_work_item_summary(item), "created": created}
         session.commit()
+        invalidate_cache()
         return out
 
 
@@ -636,6 +684,21 @@ def list_work_items(
     `status="backlog"` (or `include_backlog=True`) to inspect queued future work, and
     `status="done"` (or `include_done=True`) to inspect completed work.
     """
+    cache_key = f"work_items:{status or 'all'}:{owner or 'all'}:{project or 'all'}:{include_done}:{include_backlog}:{limit}"
+    return cached(
+        cache_key,
+        lambda: _list_work_items_inner(status, owner, project, include_done, include_backlog, limit),
+    )
+
+
+def _list_work_items_inner(
+    status: str | None,
+    owner: str | None,
+    project: str | None,
+    include_done: bool,
+    include_backlog: bool,
+    limit: int,
+) -> list[dict[str, Any]]:
     with SessionLocal() as session:
         try:
             items = ops.list_work_items(
