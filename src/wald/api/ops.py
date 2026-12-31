@@ -7,7 +7,9 @@ agent may only create or modify its own work items.
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+import uuid
+
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from sqlalchemy.orm import Session
 
 from wald.api.auth import Caller, get_caller
@@ -18,16 +20,53 @@ from wald.services import a2a, background, ops
 router = APIRouter(tags=["ops"])
 
 
+def _decision_out(row, superseded_by_id: uuid.UUID | None = None) -> DecisionOut:
+    return DecisionOut.model_validate(row).model_copy(
+        update={"superseded_by_id": superseded_by_id}
+    )
+
+
 @router.get("/decisions", response_model=list[DecisionOut])
 def list_decisions(
+    response: Response,
     limit: int = Query(default=20, ge=1, le=200),
     tag: str | None = None,
     decided_by: str | None = None,
+    q: str | None = None,
+    before: str | None = None,
+    include_superseded: bool = True,
     session: Session = Depends(get_session),
     caller: Caller = Depends(get_caller),
 ) -> list[DecisionOut]:
-    rows = ops.list_decisions(session, limit=limit, tag=tag, decided_by=decided_by)
-    return [DecisionOut.model_validate(r) for r in rows]
+    try:
+        rows, next_cursor = ops.list_decisions_page(
+            session,
+            limit=limit,
+            tag=tag,
+            decided_by=decided_by,
+            q=q,
+            before=before,
+            include_superseded=include_superseded,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    if next_cursor:
+        response.headers["X-Next-Cursor"] = next_cursor
+    sup_map = ops.superseded_by_map(session, [r.id for r in rows])
+    return [_decision_out(r, sup_map.get(r.id)) for r in rows]
+
+
+@router.get("/decisions/{decision_id}", response_model=DecisionOut)
+def get_decision(
+    decision_id: uuid.UUID,
+    session: Session = Depends(get_session),
+    caller: Caller = Depends(get_caller),
+) -> DecisionOut:
+    row = ops.get_decision(session, decision_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail=f"decision '{decision_id}' not found")
+    sup_map = ops.superseded_by_map(session, [row.id])
+    return _decision_out(row, sup_map.get(row.id))
 
 
 @router.post("/decisions", response_model=DecisionOut, status_code=201)
@@ -54,7 +93,7 @@ def create_decision(
     if caller.agent is not None:
         a2a.touch_last_seen(caller.agent)
     background.finish_write(session, "decision", row)
-    return DecisionOut.model_validate(row)
+    return _decision_out(row)
 
 
 @router.get("/work", response_model=list[WorkItemOut])
@@ -81,6 +120,18 @@ def list_work(
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     return [WorkItemOut.model_validate(r) for r in rows]
+
+
+@router.get("/work/{slug}", response_model=WorkItemOut)
+def get_work(
+    slug: str,
+    session: Session = Depends(get_session),
+    caller: Caller = Depends(get_caller),
+) -> WorkItemOut:
+    item = ops.get_work_item(session, slug)
+    if item is None:
+        raise HTTPException(status_code=404, detail=f"work item '{slug}' not found")
+    return WorkItemOut.model_validate(item)
 
 
 @router.put("/work/{slug}", response_model=WorkItemOut)
@@ -116,5 +167,5 @@ def upsert_work(
 
     if caller.agent is not None:
         a2a.touch_last_seen(caller.agent)
-    session.commit()
+    background.finish_write(session, "work", item)
     return WorkItemOut.model_validate(item)

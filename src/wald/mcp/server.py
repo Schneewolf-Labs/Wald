@@ -19,6 +19,7 @@ which is why `WALD_MCP_HOST` stays on loopback until someone decides otherwise.
 
 from __future__ import annotations
 
+from datetime import datetime
 import uuid
 from typing import Any
 
@@ -140,7 +141,9 @@ def _agent_summary(agent: Agent) -> dict[str, Any]:
     }
 
 
-def _decision_summary(dec: Decision) -> dict[str, Any]:
+def _decision_summary(
+    dec: Decision, *, superseded_by_id: uuid.UUID | None = None
+) -> dict[str, Any]:
     return {
         "id": str(dec.id),
         "title": dec.title,
@@ -150,6 +153,7 @@ def _decision_summary(dec: Decision) -> dict[str, Any]:
         "tags": list(dec.tags),
         "context_url": dec.context_url,
         "supersedes_id": str(dec.supersedes_id) if dec.supersedes_id else None,
+        "superseded_by_id": str(superseded_by_id) if superseded_by_id else None,
         "created_at": dec.created_at.isoformat(),
     }
 
@@ -217,6 +221,35 @@ def _ask_wald_inner(question: str, top_k: int) -> dict[str, Any]:
     with SessionLocal() as session:
         grants = _caller_grants(session)
         return rag.ask(session, question, top_k=top_k, grants=grants).model_dump(mode="json")
+
+
+@mcp.tool()
+def list_wiki_pages(space: str | None = None, tag: str | None = None) -> list[dict[str, Any]]:
+    """List wiki pages (slug, title, space, tags, version), optionally filtered by space or tag."""
+    cache_key = f"wiki_list:{space or 'all'}:{tag or 'all'}"
+    return cached(cache_key, lambda: _list_wiki_pages_inner(space, tag), scope=_cache_scope())
+
+
+def _list_wiki_pages_inner(space: str | None, tag: str | None) -> list[dict[str, Any]]:
+    with SessionLocal() as session:
+        grants = _caller_grants(session)
+        stmt = select(WikiPage).order_by(WikiPage.space, WikiPage.title)
+        if space:
+            stmt = stmt.where(WikiPage.space == space)
+        if tag:
+            stmt = stmt.where(WikiPage.tags.any(tag))
+        return [
+            {
+                "slug": p.slug,
+                "title": p.title,
+                "space": p.space,
+                "tags": list(p.tags),
+                "version": p.version,
+                "updated_at": p.updated_at.isoformat(),
+            }
+            for p in session.scalars(stmt)
+            if grants.allows("wiki", "read", p.space)
+        ]
 
 
 @mcp.tool()
@@ -535,8 +568,8 @@ def ack_messages(message_ids: list[str], agent: str | None = None) -> dict[str, 
 def get_conversation(thread_id: str) -> list[dict[str, Any]]:
     """Read a whole A2A thread in order, oldest first.
 
-    With authentication on, only a participant -- an agent that sent or received a message
-    in it -- may read a thread; to anyone else it does not exist.
+    With authentication on, a participant (or an observer holding a `mail:read` grant
+    covering a participant) may read a thread; to anyone else it does not exist.
     """
     with SessionLocal() as session:
         thread = _parse_uuid(thread_id, "thread_id")
@@ -544,8 +577,72 @@ def get_conversation(thread_id: str) -> list[dict[str, Any]]:
         if verified:
             reader = _require_agent(session, verified, "reader")
             if not a2a.in_thread(session, thread, reader):
-                raise ToolError(f"no thread '{thread_id}' involving '{reader.slug}'")
+                participants = a2a.thread_participants(session, thread)
+                explicit = authz.explicit_grants(reader.grants)
+                if not participants or not any(
+                    explicit.allows("mail", "read", p) for p in participants
+                ):
+                    raise ToolError(f"no thread '{thread_id}' involving '{reader.slug}'")
         return [_message_summary(m) for m in a2a.thread(session, thread)]
+
+
+@mcp.tool()
+def list_threads(limit: int = 20, agent: str | None = None) -> list[dict[str, Any]]:
+    """List A2A threads this agent sent or received in, newest activity first.
+
+    Read-only: does not mark messages delivered. Lets an agent recover thread IDs it
+    started after a restart or context compaction.
+    """
+    with SessionLocal() as session:
+        target = _require_agent(session, _caller(agent), "agent")
+        return a2a.list_threads(session, target, limit=limit)
+
+
+@mcp.tool()
+def list_messages(
+    limit: int = 50,
+    cursor: str | None = None,
+    agent: str | None = None,
+    role: str | None = None,
+    since: str | None = None,
+) -> dict[str, Any]:
+    """Read-only fleet-wide A2A message feed (newest first, cursor-paginated).
+
+    Gated by `mail:read:<slug|*>` when authorization is enforced. Never marks messages
+    delivered and never updates agent `last_seen_at` presence.
+    """
+    since_dt: datetime | None = None
+    if since:
+        try:
+            since_dt = datetime.fromisoformat(since)
+        except ValueError as exc:
+            raise ToolError(f"invalid since timestamp '{since}': {exc}") from exc
+
+    with SessionLocal() as session:
+        grants = _caller_grants(session)
+        allowed_agents: set[str] | None = None
+        if agent:
+            _require(grants, "mail", "read", agent)
+        else:
+            allowed_agents = grants.selectors_for("mail", "read")
+            if allowed_agents is not None and not allowed_agents:
+                raise ToolError("not authorized: this agent has no 'mail:read:*' grant")
+        try:
+            rows, next_cursor = a2a.list_messages(
+                session,
+                limit=limit,
+                cursor=cursor,
+                agent=agent,
+                role=role,
+                since=since_dt,
+                allowed_agents=allowed_agents,
+            )
+        except ValueError as exc:
+            raise ToolError(str(exc)) from exc
+        return {
+            "messages": [{**_message_summary(m), "thread_size": size} for m, size in rows],
+            "next_cursor": next_cursor,
+        }
 
 
 # --- Ops coordination (decisions + active work) ---------------------------
@@ -600,20 +697,61 @@ def list_decisions(
     limit: int = 20,
     tag: str | None = None,
     decided_by: str | None = None,
+    q: str | None = None,
+    before: str | None = None,
+    include_superseded: bool = True,
 ) -> list[dict[str, Any]]:
-    """List recorded decisions, newest first, optionally filtered by tag or decider."""
-    cache_key = f"decisions:{limit}:{tag or 'all'}:{decided_by or 'all'}"
-    return cached(cache_key, lambda: _list_decisions_inner(limit, tag, decided_by))
+    """List recorded decisions, newest first, optionally filtered by tag, decider, or text."""
+    cache_key = (
+        f"decisions:{limit}:{tag or 'all'}:{decided_by or 'all'}:"
+        f"{q or ''}:{before or ''}:{include_superseded}"
+    )
+    return cached(
+        cache_key,
+        lambda: _list_decisions_inner(limit, tag, decided_by, q, before, include_superseded),
+    )
 
 
 def _list_decisions_inner(
-    limit: int, tag: str | None, decided_by: str | None
+    limit: int,
+    tag: str | None,
+    decided_by: str | None,
+    q: str | None,
+    before: str | None,
+    include_superseded: bool,
 ) -> list[dict[str, Any]]:
     with SessionLocal() as session:
-        return [
-            _decision_summary(d)
-            for d in ops.list_decisions(session, limit=limit, tag=tag, decided_by=decided_by)
-        ]
+        try:
+            rows = ops.list_decisions(
+                session,
+                limit=limit,
+                tag=tag,
+                decided_by=decided_by,
+                q=q,
+                before=before,
+                include_superseded=include_superseded,
+            )
+        except ValueError as exc:
+            raise ToolError(str(exc)) from exc
+        sup_map = ops.superseded_by_map(session, [d.id for d in rows])
+        return [_decision_summary(d, superseded_by_id=sup_map.get(d.id)) for d in rows]
+
+
+@mcp.tool()
+def get_decision(decision_id: str) -> dict[str, Any]:
+    """Fetch a single decision by UUID, including any newer decision that supersedes it."""
+    cache_key = f"decision:{decision_id}"
+    return cached(cache_key, lambda: _get_decision_inner(decision_id))
+
+
+def _get_decision_inner(decision_id: str) -> dict[str, Any]:
+    uid = _parse_uuid(decision_id, "decision_id")
+    with SessionLocal() as session:
+        row = ops.get_decision(session, uid)
+        if row is None:
+            raise ToolError(f"no decision '{decision_id}'")
+        sup_map = ops.superseded_by_map(session, [row.id])
+        return _decision_summary(row, superseded_by_id=sup_map.get(row.id))
 
 
 @mcp.tool()
@@ -669,9 +807,25 @@ def upsert_work_item(
             if caller_agent is not None:
                 a2a.touch_last_seen(caller_agent)
         out = {**_work_item_summary(item), "created": created}
-        session.commit()
+        background.finish_write(session, "work", item)
         invalidate_cache()
         return out
+
+
+@mcp.tool()
+def get_work_item(slug: str) -> dict[str, Any]:
+    """Fetch a single work item by slug."""
+    cache_key = f"work_item:{slug}"
+    return cached(cache_key, lambda: _get_work_item_inner(slug))
+
+
+def _get_work_item_inner(slug: str) -> dict[str, Any]:
+    with SessionLocal() as session:
+        item = ops.get_work_item(session, slug)
+        if item is None:
+            known = list(session.scalars(select(WorkItem.slug).order_by(WorkItem.slug)))
+            raise ToolError(f"no work item '{slug}'. Work items: {', '.join(known) or '(none)'}")
+        return _work_item_summary(item)
 
 
 @mcp.tool()

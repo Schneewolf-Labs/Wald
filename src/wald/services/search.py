@@ -21,7 +21,7 @@ import re
 from sqlalchemy import Float, func, select
 from sqlalchemy.orm import Session
 
-from wald.models import Embedding, Resource, WikiPage
+from wald.models import Agent, Embedding, Resource, WikiPage, WorkItem
 from wald.schemas import SearchHit
 from wald.services.authz import Grants
 from wald.services.embeddings import get_embedding_provider
@@ -108,6 +108,36 @@ def _visible(
     return [(score, emb) for score, emb in candidates if allowed(emb)]
 
 
+def _enrich_metadata(
+    session: Session, ordered: list[tuple[float, Embedding]]
+) -> tuple[dict[tuple[str, object], str], dict[object, str]]:
+    """Batch-resolve `(source_type, source_id) -> slug` and wiki `source_id -> space`."""
+    slugs: dict[tuple[str, object], str] = {}
+    spaces: dict[object, str] = {}
+
+    wiki_ids = [e.source_id for _, e in ordered if e.source_type == "wiki"]
+    if wiki_ids:
+        for row_id, slug, space in session.execute(
+            select(WikiPage.id, WikiPage.slug, WikiPage.space).where(WikiPage.id.in_(wiki_ids))
+        ).all():
+            slugs[("wiki", row_id)] = slug
+            spaces[row_id] = space
+
+    for source_type, model in (
+        ("resource", Resource),
+        ("agent", Agent),
+        ("work", WorkItem),
+    ):
+        ids = [e.source_id for _, e in ordered if e.source_type == source_type]
+        if ids:
+            for row_id, slug in session.execute(
+                select(model.id, model.slug).where(model.id.in_(ids))
+            ).all():
+                slugs[(source_type, row_id)] = slug
+
+    return slugs, spaces
+
+
 def search(
     session: Session, query: str, top_k: int = 6, grants: Grants | None = None
 ) -> list[SearchHit]:
@@ -146,6 +176,7 @@ def search(
     if grants is not None and not grants.unrestricted:
         ordered = _visible(session, ordered, grants)
     ordered = ordered[:top_k]
+    slugs, spaces = _enrich_metadata(session, ordered)
     return [
         SearchHit(
             source_type=emb.source_type,
@@ -153,6 +184,8 @@ def search(
             title=emb.meta.get("title", "") if isinstance(emb.meta, dict) else "",
             snippet=emb.content[:300],
             score=round(score, 5),
+            slug=slugs.get((emb.source_type, emb.source_id)),
+            space=spaces.get(emb.source_id) if emb.source_type == "wiki" else None,
         )
         for score, emb in ordered
     ]

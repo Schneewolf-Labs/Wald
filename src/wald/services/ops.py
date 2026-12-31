@@ -2,16 +2,19 @@
 
 from __future__ import annotations
 
+import re
 import uuid
 from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import func, or_, select, tuple_
 from sqlalchemy.orm import Session
 
 from wald.models import Decision, WorkItem
+from wald.services.cursors import decode_cursor, encode_cursor
 
 WORK_STATUSES = ("backlog", "in_progress", "blocked", "review", "done")
+_WORD = re.compile(r"\w+", re.UNICODE)
 
 
 def resolve_work_owner(
@@ -113,20 +116,94 @@ def log_decision(
     return row
 
 
+def get_decision(session: Session, decision_id: uuid.UUID) -> Decision | None:
+    return session.get(Decision, decision_id)
+
+
+def superseded_by_map(
+    session: Session, decision_ids: list[uuid.UUID]
+) -> dict[uuid.UUID, uuid.UUID]:
+    """Map each decision id to the newest decision id that supersedes it."""
+    if not decision_ids:
+        return {}
+    rows = session.execute(
+        select(Decision.supersedes_id, Decision.id)
+        .where(Decision.supersedes_id.in_(decision_ids))
+        .order_by(Decision.created_at.asc(), Decision.id.asc())
+    ).all()
+    return {old_id: new_id for old_id, new_id in rows if old_id is not None}
+
+
+def list_decisions_page(
+    session: Session,
+    *,
+    limit: int = 20,
+    tag: str | None = None,
+    decided_by: str | None = None,
+    q: str | None = None,
+    before: str | None = None,
+    include_superseded: bool = True,
+) -> tuple[list[Decision], str | None]:
+    """List recorded decisions newest-first with optional search and cursor pagination."""
+    stmt = select(Decision).order_by(Decision.created_at.desc(), Decision.id.desc())
+    if tag:
+        stmt = stmt.where(Decision.tags.any(tag))
+    if decided_by:
+        stmt = stmt.where(Decision.decided_by == decided_by)
+    if not include_superseded:
+        superseded_ids = select(Decision.supersedes_id).where(Decision.supersedes_id.is_not(None))
+        stmt = stmt.where(Decision.id.notin_(superseded_ids))
+    if q and q.strip():
+        needle = q.strip()
+        pattern = f"%{needle}%"
+        terms = " | ".join(_WORD.findall(needle))
+        if terms:
+            tsvector = func.to_tsvector("english", Decision.title + " " + Decision.decision)
+            tsquery = func.to_tsquery("english", terms)
+            stmt = stmt.where(
+                or_(
+                    tsvector.op("@@")(tsquery),
+                    Decision.title.ilike(pattern),
+                    Decision.decision.ilike(pattern),
+                )
+            )
+        else:
+            stmt = stmt.where(or_(Decision.title.ilike(pattern), Decision.decision.ilike(pattern)))
+    if before:
+        cursor_dt, cursor_id = decode_cursor(before)
+        stmt = stmt.where(tuple_(Decision.created_at, Decision.id) < (cursor_dt, cursor_id))
+
+    capped = max(1, min(limit, 200))
+    rows = list(session.scalars(stmt.limit(capped + 1)))
+    next_cursor: str | None = None
+    if len(rows) > capped:
+        rows = rows[:capped]
+        last = rows[-1]
+        next_cursor = encode_cursor(last.created_at, last.id)
+    return rows, next_cursor
+
+
 def list_decisions(
     session: Session,
     *,
     limit: int = 20,
     tag: str | None = None,
     decided_by: str | None = None,
+    q: str | None = None,
+    before: str | None = None,
+    include_superseded: bool = True,
 ) -> list[Decision]:
     """List recorded decisions, newest first."""
-    stmt = select(Decision).order_by(Decision.created_at.desc(), Decision.id.desc())
-    if tag:
-        stmt = stmt.where(Decision.tags.any(tag))
-    if decided_by:
-        stmt = stmt.where(Decision.decided_by == decided_by)
-    return list(session.scalars(stmt.limit(max(1, min(limit, 200)))))
+    rows, _ = list_decisions_page(
+        session,
+        limit=limit,
+        tag=tag,
+        decided_by=decided_by,
+        q=q,
+        before=before,
+        include_superseded=include_superseded,
+    )
+    return rows
 
 
 def get_work_item(session: Session, slug: str) -> WorkItem | None:

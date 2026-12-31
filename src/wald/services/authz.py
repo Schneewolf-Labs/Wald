@@ -42,6 +42,7 @@ _ALLOWED = {
     ("wiki", "write"),
     ("resource", "read"),
     ("resource", "write"),
+    ("mail", "read"),
 }
 
 
@@ -81,9 +82,29 @@ class Grants:
             for g in self._grants
         )
 
+    def selectors_for(self, pillar: str, action: str) -> set[str] | None:
+        """Return concrete selectors granted for `(pillar, action)`, or None if wildcard/unrestricted."""
+        if self._allow_all:
+            return None
+        selectors: set[str] = set()
+        for g in self._grants:
+            if g.pillar == pillar and g.action == action:
+                if g.selector == ALL:
+                    return None
+                selectors.add(g.selector)
+        return selectors
+
     @property
     def unrestricted(self) -> bool:
         return self._allow_all
+
+
+def explicit_grants(strings: list[str] | None) -> Grants:
+    """Parse an agent's explicit grant list, falling back to deny-all on malformed entries."""
+    try:
+        return Grants(strings or [])
+    except ValueError:
+        return Grants([])
 
 
 # What every caller gets while enforcement is off: the pre-authz behavior, verbatim.

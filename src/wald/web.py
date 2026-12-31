@@ -176,21 +176,17 @@ def home(request: Request, session: Session = Depends(get_session)):
 def search(request: Request, q: str = "", session: Session = Depends(get_session)):
     hits = search_svc.search(session, q, top_k=20) if q.strip() else []
 
-    # A hit knows its source id, not its slug, and a result you cannot click is not a
-    # result. Resolving them in one query per pillar keeps this off the N+1 path.
     links: dict[str, str] = {}
-    for model, prefix in (
-        (WikiPage, "/ui/wiki/"),
-        (Resource, "/ui/resources/"),
-        (Agent, "/ui/agents/"),
-    ):
-        ids = [h.source_id for h in hits]
-        if not ids:
-            continue
-        for row in session.execute(select(model.id, model.slug).where(model.id.in_(ids))):
-            links[str(row.id)] = f"{prefix}{row.slug}"
     for hit in hits:
-        if hit.source_type == "decision":
+        if hit.source_type == "wiki" and hit.slug:
+            links[str(hit.source_id)] = f"/ui/wiki/{hit.slug}"
+        elif hit.source_type == "resource" and hit.slug:
+            links[str(hit.source_id)] = f"/ui/resources/{hit.slug}"
+        elif hit.source_type == "agent" and hit.slug:
+            links[str(hit.source_id)] = f"/ui/agents/{hit.slug}"
+        elif hit.source_type == "work" and hit.slug:
+            links[str(hit.source_id)] = f"/ui/ops#work-{hit.slug}"
+        elif hit.source_type == "decision":
             links[str(hit.source_id)] = f"/ui/ops#decision-{hit.source_id}"
 
     return templates.TemplateResponse(

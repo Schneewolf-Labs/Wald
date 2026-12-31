@@ -17,7 +17,7 @@ from wald.api.auth import Caller, get_caller
 from wald.db import get_session
 from wald.models import Agent
 from wald.schemas import AgentIn, AgentMessageIn, AgentMessageOut, AgentOut
-from wald.services import a2a, background
+from wald.services import a2a, authz, background
 
 router = APIRouter(prefix="/agents", tags=["agents"])
 
@@ -130,5 +130,8 @@ def get_thread(
     caller: Caller = Depends(get_caller),
 ) -> list[AgentMessageOut]:
     if caller.agent is not None and not a2a.in_thread(session, thread_id, caller.agent):
-        raise HTTPException(status_code=404, detail=f"thread '{thread_id}' not found")
+        participants = a2a.thread_participants(session, thread_id)
+        explicit = authz.explicit_grants(caller.agent.grants)
+        if not participants or not any(explicit.allows("mail", "read", p) for p in participants):
+            raise HTTPException(status_code=404, detail=f"thread '{thread_id}' not found")
     return [AgentMessageOut.model_validate(m) for m in a2a.thread(session, thread_id)]

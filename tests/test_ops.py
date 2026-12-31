@@ -352,3 +352,149 @@ def test_backlog_unowned_claim_release_and_board_separation(session, server):
     )
     assert reclaimed.status_code == 200
     assert reclaimed.json()["owner"] == "lyra"
+
+
+def test_decisions_superseded_by_search_pagination_and_single_get(session, server):
+    from datetime import UTC, datetime, timedelta
+
+    from wald.models import Decision
+
+    base = datetime(2026, 6, 1, 12, 0, tzinfo=UTC)
+    d1 = Decision(
+        title="Use fp16 weights",
+        decision="Serve fp16 everywhere.",
+        decided_by="nina",
+        recorded_by="lyra",
+        tags=["inference"],
+        created_at=base,
+        updated_at=base,
+    )
+    session.add(d1)
+    session.flush()
+    d2 = Decision(
+        title="Use quantized Q4_K_M weights",
+        decision="Prefer Q4_K_M quantization for VRAM headroom.",
+        decided_by="nina",
+        recorded_by="emma",
+        tags=["inference", "quant"],
+        supersedes_id=d1.id,
+        created_at=base + timedelta(minutes=1),
+        updated_at=base + timedelta(minutes=1),
+    )
+    d3 = Decision(
+        title="Adopt pgvector HNSW",
+        decision="Keep embeddings indexed with pgvector.",
+        decided_by="lyra",
+        recorded_by="lyra",
+        tags=["wald"],
+        created_at=base + timedelta(minutes=2),
+        updated_at=base + timedelta(minutes=2),
+    )
+    session.add_all([d2, d3])
+    session.flush()
+
+    client = _client(session)
+
+    # First page of 2 returns d3, d2 and X-Next-Cursor pointing to d1
+    r1 = client.get("/decisions?limit=2")
+    assert r1.status_code == 200
+    page1 = r1.json()
+    assert [d["id"] for d in page1] == [str(d3.id), str(d2.id)]
+    assert page1[0]["superseded_by_id"] is None
+    assert page1[1]["superseded_by_id"] is None
+    cursor = r1.headers.get("x-next-cursor")
+    assert cursor
+
+    r2 = client.get(f"/decisions?limit=2&before={cursor}")
+    assert r2.status_code == 200
+    page2 = r2.json()
+    assert [d["id"] for d in page2] == [str(d1.id)]
+    assert page2[0]["superseded_by_id"] == str(d2.id)
+    assert "x-next-cursor" not in r2.headers
+
+    # Malformed cursor -> 422
+    assert client.get("/decisions?before=not-a-cursor").status_code == 422
+
+    # Full-text / substring filter q=
+    q_rows = client.get("/decisions?q=quantization").json()
+    assert [d["id"] for d in q_rows] == [str(d2.id)]
+
+    # Exclude superseded decisions
+    active_only = client.get("/decisions?include_superseded=false").json()
+    assert [d["id"] for d in active_only] == [str(d3.id), str(d2.id)]
+
+    # Single decision lookup (REST + MCP)
+    one = client.get(f"/decisions/{d1.id}")
+    assert one.status_code == 200
+    assert one.json()["superseded_by_id"] == str(d2.id)
+    assert client.get("/decisions/00000000-0000-0000-0000-000000000000").status_code == 404
+
+    mcp_one = server.get_decision(str(d1.id))
+    assert mcp_one["superseded_by_id"] == str(d2.id)
+    mcp_list = server.list_decisions(q="Q4_K_M")
+    assert [d["id"] for d in mcp_list] == [str(d2.id)]
+
+
+def test_work_item_single_get_and_search_indexing(session, server):
+    from wald.mcp.cache import invalidate_cache
+
+    invalidate_cache()
+    created = server.upsert_work_item(
+        slug="quantum-cache-fix",
+        owner="lyra",
+        title="Fix quantum cache invalidation",
+        project="Wald",
+        summary="Ensure hyperdrive cache keys isolate callers cleanly.",
+    )
+    assert created["slug"] == "quantum-cache-fix"
+
+    # Single GET over MCP and REST
+    assert server.get_work_item("quantum-cache-fix")["title"] == "Fix quantum cache invalidation"
+    with pytest.raises(ToolError, match="no work item"):
+        server.get_work_item("does-not-exist")
+
+    client = _client(session)
+    r = client.get("/work/quantum-cache-fix")
+    assert r.status_code == 200
+    assert r.json()["slug"] == "quantum-cache-fix"
+    assert client.get("/work/does-not-exist").status_code == 404
+
+    # Searchable through hybrid search with slug populated
+    hits = server.search_wald("hyperdrive cache keys")
+    assert any(
+        h["source_type"] == "work" and h["slug"] == "quantum-cache-fix" for h in hits
+    )
+
+
+def test_mcp_list_wiki_pages_filters_and_respects_authz(session, server, monkeypatch):
+    from wald.mcp import auth as mcp_auth
+    from wald.mcp.cache import invalidate_cache
+    from wald.models import WikiPage
+
+    invalidate_cache()
+    alice = Agent(slug="alice", name="Alice", grants=["wiki:read:engineering"])
+    session.add(alice)
+    session.add_all(
+        [
+            WikiPage(slug="eng-ops", title="Eng Ops", space="engineering", tags=["ops"]),
+            WikiPage(slug="eng-dev", title="Eng Dev", space="engineering", tags=["dev"]),
+            WikiPage(slug="hr-pay", title="HR Pay", space="hr", tags=["ops"]),
+        ]
+    )
+    session.flush()
+
+    assert len(server.list_wiki_pages()) == 3
+    assert [p["slug"] for p in server.list_wiki_pages(space="engineering", tag="ops")] == [
+        "eng-ops"
+    ]
+
+    invalidate_cache()
+    monkeypatch.setattr(
+        server,
+        "_settings",
+        get_settings().model_copy(update={"require_auth": True, "enforce_authz": True}),
+    )
+    monkeypatch.setattr(mcp_auth, "authenticated_slug", lambda: "alice")
+    with patch.object(server, "authenticated_slug", return_value="alice"):
+        visible = server.list_wiki_pages()
+        assert {p["slug"] for p in visible} == {"eng-ops", "eng-dev"}

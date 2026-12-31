@@ -123,6 +123,15 @@ class AgentMessageOut(_ORM):
     created_at: datetime
 
 
+class FeedMessageOut(AgentMessageOut):
+    thread_size: int = 1
+
+
+class MessageFeedOut(BaseModel):
+    messages: list[FeedMessageOut]
+    next_cursor: str | None = None
+
+
 # --- Search / RAG ---------------------------------------------------------
 class SearchHit(BaseModel):
     source_type: str
@@ -130,6 +139,8 @@ class SearchHit(BaseModel):
     title: str
     snippet: str
     score: float
+    slug: str | None = None
+    space: str | None = None
 
 
 class SearchResults(BaseModel):
@@ -169,6 +180,7 @@ class DecisionOut(_ORM):
     tags: list[str]
     context_url: str | None
     supersedes_id: uuid.UUID | None
+    superseded_by_id: uuid.UUID | None = None
     created_at: datetime
 
 

@@ -163,3 +163,60 @@ def test_one_hit_per_source_even_when_several_chunks_match(session):
     ids = [h.source_id for h in hits]
     assert len(ids) == len(set(ids)), f"duplicate sources in results: {[h.title for h in hits]}"
     assert ids[0] == page_id
+
+
+def test_search_hits_carry_slug_and_space_across_pillars(session):
+    from wald.models import Agent, Resource, WikiPage
+    from wald.services import ingest, ops
+
+    page = WikiPage(
+        slug="deploy-guide",
+        title="Deploy Guide",
+        space="engineering",
+        content="zebraflux deployment checklist",
+    )
+    res = Resource(
+        slug="zebra-db",
+        name="Zebra DB",
+        kind="database",
+        description="zebraflux primary postgres",
+    )
+    agent = Agent(
+        slug="zebra-bot",
+        name="Zebra Bot",
+        description="zebraflux release automation",
+        capabilities=["deploy"],
+    )
+    session.add_all([page, res, agent])
+    session.flush()
+    work, _ = ops.upsert_work_item(
+        session,
+        slug="zebra-rollout",
+        owner="zebra-bot",
+        title="Zebraflux rollout",
+        summary="Roll out zebraflux across the fleet",
+        project="infra",
+    )
+    dec = ops.log_decision(
+        session,
+        title="Adopt zebraflux",
+        decision="Use zebraflux for all deployments.",
+        decided_by="nina",
+        recorded_by="zebra-bot",
+    )
+    ingest.index_wiki_page(session, page)
+    ingest.index_resource(session, res)
+    ingest.index_agent(session, agent)
+    ingest.index_work_item(session, work)
+    ingest.index_decision(session, dec)
+    session.flush()
+
+    hits = {h.source_type: h for h in search(session, "zebraflux", top_k=10)}
+    assert hits["wiki"].slug == "deploy-guide"
+    assert hits["wiki"].space == "engineering"
+    assert hits["resource"].slug == "zebra-db"
+    assert hits["resource"].space is None
+    assert hits["agent"].slug == "zebra-bot"
+    assert hits["work"].slug == "zebra-rollout"
+    assert hits["decision"].slug is None
+    assert hits["decision"].space is None

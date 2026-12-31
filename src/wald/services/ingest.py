@@ -12,7 +12,7 @@ import uuid
 from sqlalchemy import delete
 from sqlalchemy.orm import Session
 
-from wald.models import Agent, Decision, Embedding, Resource, WikiPage
+from wald.models import Agent, Decision, Embedding, Resource, WikiPage, WorkItem
 from wald.services.embeddings import get_embedding_provider
 
 _CHUNK_CHARS = 1200
@@ -79,3 +79,16 @@ def index_decision(session: Session, decision: Decision) -> int:
     if tags:
         body = f"{body}\ntags: {tags}"
     return _reindex(session, "decision", decision.id, decision.title, body)
+
+
+def index_work_item(session: Session, item: WorkItem) -> int:
+    parts = [item.summary or ""]
+    if item.project:
+        parts.append(f"project: {item.project}")
+    if item.owner:
+        parts.append(f"owner: {item.owner}")
+    parts.append(f"status: {item.status}")
+    if item.blocked_on:
+        parts.append(f"blocked_on: {item.blocked_on}")
+    body = "\n".join(p for p in parts if p)
+    return _reindex(session, "work", item.id, item.title, body)

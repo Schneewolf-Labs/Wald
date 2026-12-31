@@ -11,10 +11,11 @@ import uuid
 from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import or_, select
+from sqlalchemy import func, or_, select, tuple_
 from sqlalchemy.orm import Session
 
 from wald.models import Agent, AgentMessage
+from wald.services.cursors import decode_cursor, encode_cursor
 
 
 def touch_last_seen(agent: Agent) -> None:
@@ -90,6 +91,138 @@ def thread_exists(session: Session, thread_id: uuid.UUID) -> bool:
     """Whether any message has been sent in a thread yet."""
     stmt = select(AgentMessage.id).where(AgentMessage.thread_id == thread_id)
     return session.scalar(stmt.limit(1)) is not None
+
+
+def thread_participants(session: Session, thread_id: uuid.UUID) -> set[str]:
+    """Return the set of agent slugs that sent or received messages in a thread."""
+    msgs = thread(session, thread_id)
+    participants: set[str] = set()
+    for msg in msgs:
+        if msg.from_agent:
+            participants.add(msg.from_agent)
+        if msg.to_agent:
+            participants.add(msg.to_agent)
+    return participants
+
+
+def list_messages(
+    session: Session,
+    *,
+    limit: int = 50,
+    cursor: str | None = None,
+    agent: str | None = None,
+    role: str | None = None,
+    since: datetime | None = None,
+    allowed_agents: set[str] | None = None,
+) -> tuple[list[tuple[AgentMessage, int]], str | None]:
+    """Read-only fleet-wide message feed, newest first, with keyset cursor pagination.
+
+    Never calls `mark_delivered` or `touch_last_seen` so an operator observer cannot disturb
+    an agent's unread queue or fabricate live presence.
+    """
+    stmt = select(AgentMessage).order_by(AgentMessage.created_at.desc(), AgentMessage.id.desc())
+    if agent:
+        target = resolve_agent(session, agent)
+        if target is None:
+            return [], None
+        stmt = stmt.where(
+            or_(AgentMessage.from_agent_id == target.id, AgentMessage.to_agent_id == target.id)
+        )
+    if allowed_agents is not None:
+        if not allowed_agents:
+            return [], None
+        allowed_ids = list(session.scalars(select(Agent.id).where(Agent.slug.in_(allowed_agents))))
+        if not allowed_ids:
+            return [], None
+        stmt = stmt.where(
+            or_(
+                AgentMessage.from_agent_id.in_(allowed_ids),
+                AgentMessage.to_agent_id.in_(allowed_ids),
+            )
+        )
+    if role:
+        stmt = stmt.where(AgentMessage.role == role)
+    if since is not None:
+        since_utc = since if since.tzinfo is not None else since.replace(tzinfo=UTC)
+        stmt = stmt.where(AgentMessage.created_at > since_utc)
+    if cursor:
+        cursor_dt, cursor_id = decode_cursor(cursor)
+        stmt = stmt.where(tuple_(AgentMessage.created_at, AgentMessage.id) < (cursor_dt, cursor_id))
+
+    capped = max(1, min(limit, 200))
+    rows = list(session.scalars(stmt.limit(capped + 1)))
+    next_cursor: str | None = None
+    if len(rows) > capped:
+        rows = rows[:capped]
+        last = rows[-1]
+        next_cursor = encode_cursor(last.created_at, last.id)
+
+    thread_ids = list({m.thread_id for m in rows})
+    counts: dict[uuid.UUID, int] = {}
+    if thread_ids:
+        counts = {
+            tid: int(cnt)
+            for tid, cnt in session.execute(
+                select(AgentMessage.thread_id, func.count())
+                .where(AgentMessage.thread_id.in_(thread_ids))
+                .group_by(AgentMessage.thread_id)
+            ).all()
+        }
+    return [(m, counts.get(m.thread_id, 1)) for m in rows], next_cursor
+
+
+def list_threads(session: Session, agent: Agent, *, limit: int = 20) -> list[dict[str, Any]]:
+    """List threads this agent participated in (sent or received), newest activity first."""
+    capped = max(1, min(limit, 100))
+    thread_rows = session.execute(
+        select(
+            AgentMessage.thread_id,
+            func.max(AgentMessage.created_at).label("last_at"),
+        )
+        .where(or_(AgentMessage.from_agent_id == agent.id, AgentMessage.to_agent_id == agent.id))
+        .group_by(AgentMessage.thread_id)
+        .order_by(func.max(AgentMessage.created_at).desc())
+        .limit(capped)
+    ).all()
+    if not thread_rows:
+        return []
+
+    ordered_ids = [row.thread_id for row in thread_rows]
+    msgs = list(
+        session.scalars(
+            select(AgentMessage)
+            .where(AgentMessage.thread_id.in_(ordered_ids))
+            .order_by(AgentMessage.created_at.asc(), AgentMessage.id.asc())
+        )
+    )
+    grouped: dict[uuid.UUID, list[AgentMessage]] = {}
+    for m in msgs:
+        grouped.setdefault(m.thread_id, []).append(m)
+
+    summaries: list[dict[str, Any]] = []
+    for tid in ordered_ids:
+        tmsgs = grouped.get(tid, [])
+        if not tmsgs:
+            continue
+        last = tmsgs[-1]
+        participants = sorted({p for m in tmsgs for p in (m.from_agent, m.to_agent) if p})
+        unread = sum(
+            1 for m in tmsgs if m.to_agent_id == agent.id and m.status in ("queued", "delivered")
+        )
+        summaries.append(
+            {
+                "thread_id": str(tid),
+                "participants": participants,
+                "message_count": len(tmsgs),
+                "unread_count": unread,
+                "last_message_at": last.created_at.isoformat(),
+                "last_from": last.from_agent,
+                "last_to": last.to_agent,
+                "last_role": last.role,
+                "last_snippet": last.content[:200],
+            }
+        )
+    return summaries
 
 
 def may_send_on_thread(session: Session, thread_id: uuid.UUID, agent: Agent) -> bool:
