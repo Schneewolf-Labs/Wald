@@ -5,6 +5,13 @@ on:
     branches: ["**"]
   pull_request:
 
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   test:
     runs-on: ubuntu-latest
@@ -31,9 +38,9 @@ jobs:
       WALD_DATABASE_URL: postgresql+psycopg://wald:wald@localhost:5432/wald
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
-      - uses: astral-sh/setup-uv@v5
+      - uses: astral-sh/setup-uv@v7
         with:
           enable-cache: true
 
@@ -41,6 +48,9 @@ jobs:
 
       - name: Lint
         run: uv run ruff check src tests
+
+      - name: Format check
+        run: uv run ruff format --check src tests
 
       - name: Test
         run: uv run pytest -q

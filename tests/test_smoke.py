@@ -77,3 +77,23 @@ def test_mcp_server_constructs():
     from wald.mcp.server import mcp
 
     assert mcp.name == "wald"
+
+
+def test_mcp_resources_and_prompts_registered():
+    import asyncio
+
+    from wald.mcp.server import mcp
+
+    resources = {str(r.uri) for r in asyncio.run(mcp.list_resources())}
+    templates = {t.uriTemplate for t in asyncio.run(mcp.list_resource_templates())}
+    prompts = {p.name for p in asyncio.run(mcp.list_prompts())}
+
+    assert {
+        "wald://agents",
+        "wald://work",
+        "wald://decisions",
+        "wald://wiki",
+        "wald://resources",
+    } <= resources
+    assert {"wald://wiki/{slug}", "wald://resources/{slug}", "wald://work/{slug}"} <= templates
+    assert {"fleet_standup", "log_decision_guide", "work_handoff"} <= prompts

@@ -20,6 +20,7 @@ which is why `WALD_MCP_HOST` stays on loopback until someone decides otherwise.
 from __future__ import annotations
 
 from datetime import datetime
+import json
 import uuid
 from typing import Any
 
@@ -846,7 +847,9 @@ def list_work_items(
     cache_key = f"work_items:{status or 'all'}:{owner or 'all'}:{project or 'all'}:{include_done}:{include_backlog}:{limit}"
     return cached(
         cache_key,
-        lambda: _list_work_items_inner(status, owner, project, include_done, include_backlog, limit),
+        lambda: _list_work_items_inner(
+            status, owner, project, include_done, include_backlog, limit
+        ),
     )
 
 
@@ -872,6 +875,102 @@ def _list_work_items_inner(
         except ValueError as exc:
             raise ToolError(str(exc)) from exc
         return [_work_item_summary(i) for i in items]
+
+
+# --- MCP resources (read-only views) --------------------------------------
+def _json_resource(data: Any) -> str:
+    return json.dumps(data, indent=2, sort_keys=True)
+
+
+@mcp.resource("wald://agents", mime_type="application/json")
+def resource_agents() -> str:
+    """Active fleet agent directory as JSON."""
+    return _json_resource(list_agents(include_inactive=False))
+
+
+@mcp.resource("wald://work", mime_type="application/json")
+def resource_work() -> str:
+    """Active fleet work board as JSON."""
+    return _json_resource(list_work_items())
+
+
+@mcp.resource("wald://decisions", mime_type="application/json")
+def resource_decisions() -> str:
+    """Latest 20 recorded decisions as JSON."""
+    return _json_resource(list_decisions(limit=20))
+
+
+@mcp.resource("wald://wiki", mime_type="application/json")
+def resource_wiki_index() -> str:
+    """Grant-filtered wiki page index as JSON."""
+    return _json_resource(list_wiki_pages())
+
+
+@mcp.resource("wald://resources", mime_type="application/json")
+def resource_catalog() -> str:
+    """Grant-filtered enterprise resource directory as JSON."""
+    return _json_resource(list_resources())
+
+
+@mcp.resource("wald://wiki/{slug}", mime_type="application/json")
+def resource_wiki_page(slug: str) -> str:
+    """Single wiki page (grant-checked) as JSON."""
+    return _json_resource(get_wiki_page(slug))
+
+
+@mcp.resource("wald://resources/{slug}", mime_type="application/json")
+def resource_entry(slug: str) -> str:
+    """Single enterprise resource (grant-checked) as JSON."""
+    return _json_resource(get_resource(slug))
+
+
+@mcp.resource("wald://work/{slug}", mime_type="application/json")
+def resource_work_item(slug: str) -> str:
+    """Single work item by slug as JSON."""
+    return _json_resource(get_work_item(slug))
+
+
+# --- MCP prompts (guided agent workflows) ---------------------------------
+@mcp.prompt()
+def fleet_standup() -> str:
+    """Generate a live fleet standup summary from Wald's presence, work, decisions, and mail."""
+    return (
+        "Produce a concise fleet standup using Wald:\n"
+        "1. Call `list_agents` to check fleet presence (`last_seen_at`, runtime model/host).\n"
+        "2. Call `list_work_items` (and `list_work_items(status='backlog')` if relevant) to inspect "
+        "in-progress, blocked, and review items.\n"
+        "3. Call `list_decisions(limit=10, include_superseded=False)` for recent active decisions.\n"
+        "4. Call `read_inbox(unread_only=True)` or `list_threads(limit=10)` to surface pending mail.\n"
+        "Summarize blockers, active owners, and any stale agents cleanly."
+    )
+
+
+@mcp.prompt()
+def log_decision_guide(topic: str = "") -> str:
+    """Checklist for recording an append-only decision without duplicating history."""
+    focus = f" about '{topic}'" if topic.strip() else ""
+    return (
+        f"Before logging a new decision{focus} in Wald:\n"
+        "1. Search prior decisions with `list_decisions(q=...)` and `search_wald(...)`.\n"
+        "2. If amending an earlier decision, capture its UUID and pass `supersedes_id=<uuid>` — "
+        "never overwrite or delete history.\n"
+        "3. Call `log_decision(title=..., decision=..., decided_by=..., tags=[...], "
+        "context_url=...)` with concise, falsifiable wording and a link to the PR or thread."
+    )
+
+
+@mcp.prompt()
+def work_handoff(slug: str) -> str:
+    """Prepare a clean A2A handoff for an existing Wald work item."""
+    return (
+        f"Prepare a handoff for work item `{slug}`:\n"
+        f"1. Call `get_work_item('{slug}')` to verify status, summary, blockers, and URL.\n"
+        f"2. Call `search_wald('{slug}')` to gather related wiki pages and decisions.\n"
+        "3. Update the work item via `upsert_work_item` (or release it to `backlog` with "
+        "`owner=''` if another agent should claim it).\n"
+        "4. Send a crisp `send_agent_message` to the target agent summarizing state, next step, "
+        "and relevant links."
+    )
 
 
 def run() -> None:

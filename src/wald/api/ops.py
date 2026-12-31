@@ -21,9 +21,7 @@ router = APIRouter(tags=["ops"])
 
 
 def _decision_out(row, superseded_by_id: uuid.UUID | None = None) -> DecisionOut:
-    return DecisionOut.model_validate(row).model_copy(
-        update={"superseded_by_id": superseded_by_id}
-    )
+    return DecisionOut.model_validate(row).model_copy(update={"superseded_by_id": superseded_by_id})
 
 
 @router.get("/decisions", response_model=list[DecisionOut])

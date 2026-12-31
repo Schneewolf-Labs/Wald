@@ -115,9 +115,14 @@ Markdown is rendered with **raw HTML disabled**. That closes stored XSS through 
 
 ## Agents
 
-An MCP client points at Wald and gets thirteen tools: `search_wald`, `ask_wald`, `get_wiki_page`,
-`write_wiki_page`, `list_resources`, `get_resource`, `find_agents`, `list_agents`,
-`register_agent`, `send_agent_message`, `read_inbox`, `ack_messages`, `get_conversation`.
+An MCP client points at Wald and gets tools spanning all pillars and operational coordination:
+
+- **Knowledge & Search:** `search_wald`, `ask_wald`, `list_wiki_pages`, `get_wiki_page`, `write_wiki_page`
+- **Resource Directory:** `list_resources`, `get_resource`
+- **Agent Directory & A2A:** `find_agents`, `list_agents`, `register_agent`, `send_agent_message`, `read_inbox`, `ack_messages`, `get_conversation`, `list_threads`, `list_messages`
+- **Ops Coordination:** `log_decision`, `list_decisions`, `get_decision`, `upsert_work_item`, `list_work_items`, `get_work_item`
+
+Read-only MCP resources (`wald://agents`, `wald://work`, `wald://decisions`, `wald://wiki`, `wald://resources`, plus `wald://wiki/{slug}`, `wald://resources/{slug}`, `wald://work/{slug}`) and guided prompts (`fleet_standup`, `log_decision_guide`, `work_handoff`) are exposed alongside the tools. See [`skills/wald-ops/SKILL.md`](./skills/wald-ops/SKILL.md) for an agent-ready operational runbook.
 
 `write_wiki_page` is how an agent records a lesson in the hub instead of carrying it
 alone. Writing identical content back is a no-op rather than a version bump, so page
@@ -188,8 +193,10 @@ grants = ["wiki:read:*", "wiki:write:agent-notes", "resource:read:merlina"]
 ```
 
 A grant is `pillar:action:selector` — wiki grants select a **space**, resource grants a
-**slug**, `*` matches all, and the grammar is validated strictly at load time so a typo
-fails the seed instead of surfacing later as a mystery denial.
+**slug**, `mail:read` selects an **agent slug** (for operator observation on `GET /messages`,
+MCP `list_messages`, and reading threads involving covered agents), `*` matches all, and the
+grammar is validated strictly at load time so a typo fails the seed instead of surfacing later
+as a mystery denial.
 
 Enforcement is a second opt-in on top of authentication:
 

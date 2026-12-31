@@ -461,9 +461,7 @@ def test_work_item_single_get_and_search_indexing(session, server):
 
     # Searchable through hybrid search with slug populated
     hits = server.search_wald("hyperdrive cache keys")
-    assert any(
-        h["source_type"] == "work" and h["slug"] == "quantum-cache-fix" for h in hits
-    )
+    assert any(h["source_type"] == "work" and h["slug"] == "quantum-cache-fix" for h in hits)
 
 
 def test_mcp_list_wiki_pages_filters_and_respects_authz(session, server, monkeypatch):

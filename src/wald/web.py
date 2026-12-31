@@ -33,7 +33,7 @@ from sqlalchemy.orm import Session
 
 from wald.config import Settings, get_settings
 from wald.db import get_session
-from wald.models import Agent, Decision, Resource, WikiPage, WorkItem
+from wald.models import Agent, AgentMessage, Decision, Resource, WikiPage, WorkItem
 from wald.services import a2a, ops
 from wald.services import search as search_svc
 
@@ -198,24 +198,66 @@ def search(request: Request, q: str = "", session: Session = Depends(get_session
 def ops_page(
     request: Request,
     include_done: bool = False,
+    status: str | None = None,
+    owner: str | None = None,
+    project: str | None = None,
+    q: str | None = None,
+    hide_superseded: bool = False,
     session: Session = Depends(get_session),
 ):
     agents = list(session.scalars(select(Agent).order_by(Agent.name)))
     active_agents = [a for a in agents if a.status == "active"]
     inactive_agents = [a for a in agents if a.status != "active"]
-    work_items = ops.list_work_items(session, include_done=include_done, limit=100)
-    backlog_items = ops.list_work_items(session, status="backlog", limit=100)
-    decisions = ops.list_decisions(session, limit=50)
+    unread_by_id = {
+        agent_id: int(cnt)
+        for agent_id, cnt in session.execute(
+            select(AgentMessage.to_agent_id, func.count())
+            .where(AgentMessage.status.in_(("queued", "delivered")))
+            .group_by(AgentMessage.to_agent_id)
+        ).all()
+    }
+    unread_counts = {a.slug: unread_by_id.get(a.id, 0) for a in agents}
+
+    work_status = status if status in ops.WORK_STATUSES else None
+    work_items = ops.list_work_items(
+        session,
+        status=work_status,
+        owner=owner or None,
+        project=project or None,
+        include_done=include_done,
+        limit=100,
+    )
+    backlog_items = ops.list_work_items(
+        session,
+        status="backlog",
+        owner=owner or None,
+        project=project or None,
+        limit=100,
+    )
+    decisions = ops.list_decisions(
+        session,
+        limit=50,
+        q=q or None,
+        include_superseded=not hide_superseded,
+    )
+    superseded_by = ops.superseded_by_map(session, [d.id for d in decisions])
     return templates.TemplateResponse(
         request,
         "ops.html",
         {
             "active_agents": active_agents,
             "inactive_agents": inactive_agents,
+            "unread_counts": unread_counts,
             "work_items": work_items,
             "backlog_items": backlog_items,
             "decisions": decisions,
+            "superseded_by": superseded_by,
             "include_done": include_done,
+            "filter_status": work_status or "",
+            "filter_owner": owner or "",
+            "filter_project": project or "",
+            "filter_q": q or "",
+            "hide_superseded": hide_superseded,
         },
     )
 

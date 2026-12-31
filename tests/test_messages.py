@@ -155,9 +155,7 @@ def test_messages_feed_and_thread_widening_respect_authz(session, mail_hub):
     scoped_feed = authz_client.get("/messages", headers=headers["bob-watch"])
     assert scoped_feed.status_code == 200
     assert [m["id"] for m in scoped_feed.json()["messages"]] == [str(m2.id), str(m1.id)]
-    assert (
-        authz_client.get("/messages?agent=bob", headers=headers["bob-watch"]).status_code == 200
-    )
+    assert authz_client.get("/messages?agent=bob", headers=headers["bob-watch"]).status_code == 200
     assert (
         authz_client.get("/messages?agent=carol", headers=headers["bob-watch"]).status_code == 403
     )

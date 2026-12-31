@@ -203,9 +203,7 @@ def test_seeding_agent_preserves_live_runtime_card(session, tmp_path):
 
     (tmp_path / "agents").mkdir()
     card_file = tmp_path / "agents" / "emma.toml"
-    card_file.write_text(
-        'name = "Emma"\n[agent_card]\nhost = "silberfang"\nmodel = "old"\n'
-    )
+    card_file.write_text('name = "Emma"\n[agent_card]\nhost = "silberfang"\nmodel = "old"\n')
     seed(session, tmp_path)
 
     agent = session.scalar(select(Agent).where(Agent.slug == "emma"))

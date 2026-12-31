@@ -25,15 +25,19 @@
           {% else %}
             <strong>{{ hit.title or hit.source_type }}</strong>
           {% endif %}
-          <div class="meta">{{ hit.source_type }}</div>
+          <div class="meta">
+            {{ hit.source_type }}
+            {%- if hit.space %} · {{ hit.space }}{% endif %}
+            {%- if hit.slug %} · {{ hit.slug }}{% endif %}
+          </div>
           <p class="snippet">{{ hit.snippet|plain }}…</p>
         </li>
       {% endfor %}
     </ul>
   {% else %}
     <p class="empty">
-      Nothing matched. Search covers the wiki, the resource directory and the agent registry —
-      if the content should be there, it may not have been loaded with <code>wald-seed</code>.
+      Nothing matched. Search covers the wiki, resource directory, agent registry, decisions, and
+      work items — if content should be there, it may not have been loaded with <code>wald-seed</code>.
     </p>
   {% endif %}
 {% endif %}

@@ -18,6 +18,7 @@
         <tr>
           <th>Agent</th>
           <th>Last seen</th>
+          <th>Unread</th>
           <th>Runtime</th>
           <th>Mailbox</th>
           <th>Endpoint</th>
@@ -26,6 +27,7 @@
       <tbody>
         {% for a in active_agents %}
           {% set rt = (a.agent_card or {}).get('runtime') or {} %}
+          {% set unread = unread_counts.get(a.slug, 0) %}
           <tr>
             <td>
               <a href="/ui/agents/{{ a.slug }}"><strong>{{ a.name }}</strong></a>
@@ -33,6 +35,9 @@
             </td>
             <td class="mono" {% if a.last_seen_at %}title="{{ a.last_seen_at.isoformat() }}"{% endif %}>
               {{ a.last_seen_at|reltime }}
+            </td>
+            <td class="mono">
+              {% if unread %}<span class="tag warn">{{ unread }}</span>{% else %}<span style="color:var(--faint)">0</span>{% endif %}
             </td>
             <td class="mono">
               {% if rt.get('operator') or rt.get('model') %}
@@ -76,6 +81,24 @@
     {% endif %}
   </span>
 </h2>
+<form class="filter-bar" method="get" action="/ui/ops#work">
+  {% if include_done %}<input type="hidden" name="include_done" value="true">{% endif %}
+  {% if filter_q %}<input type="hidden" name="q" value="{{ filter_q }}">{% endif %}
+  {% if hide_superseded %}<input type="hidden" name="hide_superseded" value="true">{% endif %}
+  <select name="status" aria-label="Filter by status">
+    <option value="">All statuses</option>
+    {% for st in ('in_progress', 'blocked', 'review', 'done', 'backlog') %}
+      <option value="{{ st }}" {% if filter_status == st %}selected{% endif %}>{{ st }}</option>
+    {% endfor %}
+  </select>
+  <input type="search" name="owner" value="{{ filter_owner }}" placeholder="Owner slug…" aria-label="Filter by owner" style="max-width:170px">
+  <input type="search" name="project" value="{{ filter_project }}" placeholder="Project…" aria-label="Filter by project" style="max-width:170px">
+  <button type="submit" style="padding:6px 12px;font:13.5px/1.4 var(--sans);cursor:pointer;color:var(--ground);background:var(--accent);border:1px solid var(--accent);border-radius:6px">Filter</button>
+  {% if filter_status or filter_owner or filter_project %}
+    <a href="/ui/ops#work" style="font-size:13px;color:var(--muted)">clear</a>
+  {% endif %}
+  <span class="count">{{ work_items|length }} item{{ '' if work_items|length == 1 else 's' }}</span>
+</form>
 {% if work_items %}
   <div class="scroller">
     <table class="ops-table">
@@ -90,7 +113,7 @@
       </thead>
       <tbody>
         {% for w in work_items %}
-          <tr>
+          <tr id="work-{{ w.slug }}">
             <td>
               <span class="tag {% if w.status == 'blocked' %}warn{% elif w.status == 'done' %}plain{% endif %}">{{ w.status }}</span>
             </td>
@@ -131,7 +154,7 @@
       </thead>
       <tbody>
         {% for w in backlog_items %}
-          <tr>
+          <tr id="work-{{ w.slug }}">
             <td>
               <strong>{{ w.title }}</strong>
               <span style="font:12px/1.4 var(--mono);color:var(--faint);margin-left:6px">{{ w.slug }}</span>
@@ -155,15 +178,33 @@
 {% endif %}
 
 <h2 id="decisions">Decisions</h2>
+<form class="filter-bar" method="get" action="/ui/ops#decisions">
+  {% if include_done %}<input type="hidden" name="include_done" value="true">{% endif %}
+  {% if filter_status %}<input type="hidden" name="status" value="{{ filter_status }}">{% endif %}
+  {% if filter_owner %}<input type="hidden" name="owner" value="{{ filter_owner }}">{% endif %}
+  {% if filter_project %}<input type="hidden" name="project" value="{{ filter_project }}">{% endif %}
+  <input type="search" name="q" value="{{ filter_q }}" placeholder="Search decisions…" aria-label="Search decisions">
+  <label><input type="checkbox" name="hide_superseded" value="true" {% if hide_superseded %}checked{% endif %}> Hide superseded</label>
+  <button type="submit" style="padding:6px 12px;font:13.5px/1.4 var(--sans);cursor:pointer;color:var(--ground);background:var(--accent);border:1px solid var(--accent);border-radius:6px">Filter</button>
+  {% if filter_q or hide_superseded %}
+    <a href="/ui/ops#decisions" style="font-size:13px;color:var(--muted)">clear</a>
+  {% endif %}
+  <span class="count">{{ decisions|length }} decision{{ '' if decisions|length == 1 else 's' }}</span>
+</form>
 {% if decisions %}
   <ul class="hits">
     {% for d in decisions %}
+      {% set sup_by = superseded_by.get(d.id) %}
       <li class="hit" id="decision-{{ d.id }}">
         <span class="score">{{ d.created_at.strftime('%Y-%m-%d') }}</span>
         <strong>{{ d.title }}</strong>
+        {% if sup_by %}
+          <span class="tag warn" style="margin-left:6px">superseded</span>
+        {% endif %}
         <div class="meta">
           decided by {{ d.decided_by }} · recorded by {{ d.recorded_by }}
           {%- if d.supersedes_id %} · supersedes <a href="#decision-{{ d.supersedes_id }}">{{ (d.supersedes_id|string)[:8] }}</a>{% endif %}
+          {%- if sup_by %} · superseded by <a href="#decision-{{ sup_by }}">{{ (sup_by|string)[:8] }}</a>{% endif %}
         </div>
         <p class="snippet">{{ d.decision }}</p>
         {% if d.tags or (d.context_url and (d.context_url.startswith('http://') or d.context_url.startswith('https://'))) %}

@@ -253,9 +253,35 @@ def test_ops_page_renders_presence_work_and_decisions(client, session):
     body_all = client.get("/ui/ops?include_done=true").text
     assert "Already shipped" in body_all
 
-    # Decision hits in /ui/search link directly to the anchor on /ui/ops
+    # Work anchors, unread counts, superseded badges, and server-side filters
+    assert 'id="work-ops-ui"' in body
+    assert 'id="work-future-idea"' in body
+
+    dec2 = ops.log_decision(
+        session,
+        title="Supersede structured decision log",
+        decision="Refined append-only decision rules.",
+        decided_by="nina",
+        recorded_by="lyra",
+        supersedes_id=dec.id,
+    )
+    ingest.index_work_item(session, ops.get_work_item(session, "ops-ui"))
+    session.flush()
+
+    body_sup = client.get("/ui/ops").text
+    assert "superseded by" in body_sup
+    assert f"#decision-{dec2.id}" in body_sup
+
+    body_filtered = client.get("/ui/ops?owner=lyra&hide_superseded=true").text
+    assert "Build Wald ops UI" in body_filtered
+    assert "Supersede structured decision log" in body_filtered
+    assert "Use structured decision log" not in body_filtered
+
+    # Decision and work hits in /ui/search link directly to anchors on /ui/ops
     search_body = client.get("/ui/search?q=structured decision log").text
     assert f'/ui/ops#decision-{dec.id}"' in search_body
+    work_search = client.get("/ui/search?q=Build Wald ops UI").text
+    assert '/ui/ops#work-ops-ui"' in work_search
 
 
 def test_ops_page_handles_empty_hub(client):
