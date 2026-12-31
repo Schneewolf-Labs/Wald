@@ -115,8 +115,8 @@ class Settings(BaseSettings):
 
     @property
     def has_embeddings(self) -> bool:
-        """True when a real Voyage key is configured (otherwise: hash fallback)."""
-        return bool(self.voyage_api_key)
+        """True when an OpenAI-compatible embedder or Voyage key is configured."""
+        return bool(self.embed_base_url or self.voyage_api_key)
 
 
 @lru_cache

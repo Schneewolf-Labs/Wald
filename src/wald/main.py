@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from fastapi import FastAPI
 
-from wald import web
+from wald import __version__, web
 from wald.api import agents, ops, resources, search, wiki
 from wald.config import get_settings
 
@@ -13,7 +13,7 @@ def create_app() -> FastAPI:
     settings = get_settings()
     app = FastAPI(
         title="Wald",
-        version="0.0.1",
+        version=__version__,
         summary="Enterprise information hub for AI agents and humans.",
     )
 
@@ -21,9 +21,12 @@ def create_app() -> FastAPI:
     def health() -> dict[str, object]:
         return {
             "status": "ok",
+            "version": __version__,
             "env": settings.env,
             "llm_synthesis": settings.has_llm,
-            "voyage_embeddings": settings.has_embeddings,
+            "embeddings": settings.has_embeddings,
+            "embed_dim": settings.embed_dim,
+            "voyage_embeddings": bool(settings.voyage_api_key),
         }
 
     app.include_router(wiki.router)

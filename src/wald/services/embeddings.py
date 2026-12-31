@@ -154,6 +154,6 @@ def get_embedding_provider(settings: Settings | None = None) -> EmbeddingProvide
             ),
             settings.embed_dim,
         )
-    if settings.has_embeddings:
-        return VoyageEmbeddingProvider(settings.voyage_api_key, settings.embed_model)  # type: ignore[arg-type]
+    if settings.voyage_api_key:
+        return VoyageEmbeddingProvider(settings.voyage_api_key, settings.embed_model)
     return HashEmbeddingProvider(settings.embed_dim)

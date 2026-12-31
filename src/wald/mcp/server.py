@@ -108,6 +108,11 @@ def _caller_grants(session: Any) -> authz.Grants:
         raise ToolError(f"agent '{agent.slug}' has an invalid grant: {exc}") from exc
 
 
+def _cache_scope() -> str:
+    """Scope cache keys by caller identity so grant-filtered views never leak across agents."""
+    return authenticated_slug() or "_anon"
+
+
 def _require(grants: authz.Grants, pillar: str, action: str, selector: str) -> None:
     if not grants.allows(pillar, action, selector):
         raise ToolError(f"not authorized: this agent has no '{pillar}:{action}:{selector}' grant")
@@ -187,9 +192,9 @@ def _message_summary(msg: Any) -> dict[str, Any]:
 # --- Knowledge ------------------------------------------------------------
 @mcp.tool()
 def search_wald(query: str, top_k: int = 6) -> list[dict[str, Any]]:
-    """Hybrid search across the wiki, resource directory, and agent registry."""
+    """Hybrid search across the wiki, resource directory, decisions, work items, and agents."""
     cache_key = f"search:{query}:{top_k}"
-    return cached(cache_key, lambda: _search_wald_inner(query, top_k))
+    return cached(cache_key, lambda: _search_wald_inner(query, top_k), scope=_cache_scope())
 
 
 def _search_wald_inner(query: str, top_k: int) -> list[dict[str, Any]]:
@@ -205,7 +210,7 @@ def _search_wald_inner(query: str, top_k: int) -> list[dict[str, Any]]:
 def ask_wald(question: str, top_k: int = 6) -> dict[str, Any]:
     """Ask a natural-language question; returns a synthesized, cited answer."""
     cache_key = f"ask:{question}:{top_k}"
-    return cached(cache_key, lambda: _ask_wald_inner(question, top_k))
+    return cached(cache_key, lambda: _ask_wald_inner(question, top_k), scope=_cache_scope())
 
 
 def _ask_wald_inner(question: str, top_k: int) -> dict[str, Any]:
@@ -218,7 +223,7 @@ def _ask_wald_inner(question: str, top_k: int) -> dict[str, Any]:
 def get_wiki_page(slug: str) -> dict[str, Any]:
     """Fetch a wiki page by slug (returns title, markdown content, tags)."""
     cache_key = f"wiki:{slug}"
-    return cached(cache_key, lambda: _get_wiki_page_inner(slug))
+    return cached(cache_key, lambda: _get_wiki_page_inner(slug), scope=_cache_scope())
 
 
 def _get_wiki_page_inner(slug: str) -> dict[str, Any]:
@@ -297,7 +302,7 @@ def write_wiki_page(
 def list_resources(kind: str | None = None) -> list[dict[str, Any]]:
     """List enterprise resources, optionally filtered by kind (database/api/service/tool/dataset)."""
     cache_key = f"resources:{kind or 'all'}"
-    return cached(cache_key, lambda: _list_resources_inner(kind))
+    return cached(cache_key, lambda: _list_resources_inner(kind), scope=_cache_scope())
 
 
 def _list_resources_inner(kind: str | None) -> list[dict[str, Any]]:
@@ -320,7 +325,7 @@ def get_resource(slug: str) -> dict[str, Any]:
     `auth` holds a *reference* to where a credential lives, never the credential itself.
     """
     cache_key = f"resource:{slug}"
-    return cached(cache_key, lambda: _get_resource_inner(slug))
+    return cached(cache_key, lambda: _get_resource_inner(slug), scope=_cache_scope())
 
 
 def _get_resource_inner(slug: str) -> dict[str, Any]:

@@ -22,8 +22,31 @@ def test_app_imports():
 def test_dev_mode_uses_hash_embeddings():
     settings = get_settings()
     assert not settings.has_llm  # no key in test env
+    assert not settings.has_embeddings
     provider = get_embedding_provider(settings)
     assert isinstance(provider, HashEmbeddingProvider)
+
+
+def test_has_embeddings_detects_self_hosted_embed_base_url():
+    settings = get_settings().model_copy(
+        update={"voyage_api_key": None, "embed_base_url": "http://127.0.0.1:8082/v1"}
+    )
+    assert settings.has_embeddings is True
+
+
+def test_health_reports_version_and_embeddings():
+    from fastapi.testclient import TestClient
+
+    from wald import __version__
+    from wald.main import create_app
+
+    r = TestClient(create_app()).get("/health")
+    assert r.status_code == 200
+    body = r.json()
+    assert body["status"] == "ok"
+    assert body["version"] == __version__
+    assert "embeddings" in body
+    assert "embed_dim" in body
 
 
 def test_hash_embedding_is_deterministic_and_correct_dim():
